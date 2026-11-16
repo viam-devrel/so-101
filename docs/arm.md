@@ -505,10 +505,12 @@ Enforcing acceleration costs some speed, because the servos now ramp instead of 
 
 - `Time` must be `0` for the first point and strictly increasing; a violation fails the call.
 - **5° start gate**: if any joint is more than 5° from the first point, one profiled move gets it there first, then the clock starts. Only the first point is gated; a large jump between later points reaches the servos unbounded.
-- Late points are written, not dropped. `Constraints` and `extra` are ignored. One ack per non-empty batch.
+- Late points are written, not dropped. `extra` is ignored. `Constraints.Accelerations` are ignored (the Acc register floors at ~43 °/s² and is shared for accel and decel); `Constraints.Velocities` matter only with `stream_speed_margin` (below). One ack per non-empty batch.
 - After the last point the arm dwells, then waits for the servos to stop, so the call returns once the arm has arrived.
 - The move lock is held for the whole stream; `Stop()` ends it, even while waiting on the producer.
 - rdk's arm client validates each point against the model's joint limits before sending. Those are the calibrated limits the module clamps to, as of the last (re)configure.
+
+**Speed-profiled mode** (`stream_speed_margin` in [1, 5], plus `stream_min_speed_deg_s`, `stream_accel_deg_s2`, `stream_substeps`): instead of `Speed 0 / Acc 0`, each write after the first sets every servo's goal speed so it glides between waypoints. The speed is `margin × |Velocities[i]|` (rad/s converted to °/s) when the point's `Constraints.Velocities` has one entry per joint, otherwise `margin × |Δq| / Δt`; either is floored at `stream_min_speed_deg_s`. The STS3215 goal speed is a cruise cap (trapezoid ending at rest at the goal), so the velocity is used as a magnitude only. With `stream_substeps` > 1 the same per-point velocity applies to each substep write.
 
 The simulated arm re-targets its interpolator at each point's time. One log line per stream reports gate, late points, settle and wall time.
 
