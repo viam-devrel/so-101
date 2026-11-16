@@ -3,6 +3,7 @@ package arm
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -104,8 +105,9 @@ func assertUnboundedRegisters(t *testing.T, s *so101) {
 
 var zeros = []float64{0, 0, 0, 0, 0}
 
-// Within the gate: one unbounded goal write per point, scheduled at now + Time, no reads.
-func TestStreamedWritesOneUnboundedGoalPerPoint(t *testing.T) {
+// Within the gate: one goal write per point (the first unbounded, the rest speed-profiled with
+// no config), scheduled at now + Time, no reads.
+func TestStreamedWritesOneProfiledGoalPerPoint(t *testing.T) {
 	ft := testfake.NewFakeTransport()
 	s, deadlines := streamTestArm(t, ft, zeros)
 
@@ -117,7 +119,17 @@ func TestStreamedWritesOneUnboundedGoalPerPoint(t *testing.T) {
 
 	assert.Equal(t, 1, acks)
 	assertGoalWrites(t, ft, s, 3)
-	assertUnboundedRegisters(t, s)
+	// The last write was profiled: Acc unlimited, speed 1.3 x (0.01 rad / 10 ms), not 0 (max).
+	wantSteps := servo.DegPerSecToStepsPerSec(streamMargin * 0.01 * 180 / math.Pi / 0.01)
+	require.NotZero(t, wantSteps)
+	for _, id := range s.armServoIDs {
+		acc, err := s.controller.ReadServoRegister(context.Background(), id, "acceleration")
+		require.NoError(t, err)
+		assert.Equal(t, byte(0), acc[0])
+		vel, err := s.controller.ReadServoRegister(context.Background(), id, "goal_velocity")
+		require.NoError(t, err)
+		assert.Equal(t, testfake.EncodeWordLE(wantSteps), vel, "servo %d speed", id)
+	}
 	// The gate read is the pinned seam. After the last point: one dwell poll (the seam reads
 	// the arm within the lookahead, so it exits at once) and one WaitForServosToStop poll.
 	assert.Equal(t, 3+2, moved, "three goal writes, the final dwell's Moving poll, the stop poll")

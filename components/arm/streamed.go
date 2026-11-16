@@ -22,10 +22,11 @@ const streamStartGapDeg = 5.0
 // the pre-write zero and return while the arm is still travelling.
 const streamSettleDwellMs = 250
 
-// MoveThroughJointPositionsStreamed writes each point as an unbounded goal at start + Time.
-// The producer owns the timing: a late point is written immediately, never dropped.
-// Constraints.Velocities are used only with stream_speed_margin > 0, as per-joint target
-// speeds; Constraints.Accelerations are ignored.
+// MoveThroughJointPositionsStreamed writes each point as a goal at start + Time. The first
+// is unbounded (Speed 0 / Acc 0); every later one is speed-profiled so each servo glides to it
+// (see profiles). The producer owns the timing: a late point is written immediately, never
+// dropped. Constraints.Velocities, when present per joint, set the per-joint target speeds;
+// Constraints.Accelerations are ignored.
 //
 // Only the FIRST point is gated. A large jump between consecutive points, or a schedule
 // slip that lets the goal race ahead of the arm, reaches the servos unbounded; no policy
@@ -103,42 +104,15 @@ func (s *so101) MoveThroughJointPositionsStreamed(
 				late++
 				maxLate = max(maxLate, behind)
 			}
-			if idx > 0 && s.stream.substeps > 1 {
-				// Interpolated goals between the previous point (written at its due time) and
-				// this one, so each servo gets n smaller steps per interval instead of one.
-				n := s.stream.substeps
-				step := (p.Time - prev) / time.Duration(n)
-				from := last
-				for k := 1; k < n; k++ {
-					sub := make([]float64, len(clamped))
-					for j := range sub {
-						sub[j] = last[j] + (clamped[j]-last[j])*float64(k)/float64(n)
-					}
-					if err := s.clock.WaitUntil(ctx, start.Add(prev+step*time.Duration(k))); err != nil {
-						return err
-					}
-					if err := s.writeStreamed(ctx, from, sub, step, vel, speed, accel); err != nil {
-						return err
-					}
-					from = sub
-				}
-				if err := s.clock.WaitUntil(ctx, due); err != nil {
-					return err
-				}
-				if err := s.writeStreamed(ctx, from, clamped, step, vel, speed, accel); err != nil {
-					return err
-				}
-			} else {
-				if err := s.clock.WaitUntil(ctx, due); err != nil {
-					return err
-				}
-				var from []float64
-				if idx > 0 {
-					from = last
-				}
-				if err := s.writeStreamed(ctx, from, clamped, p.Time-prev, vel, speed, accel); err != nil {
-					return err
-				}
+			if err := s.clock.WaitUntil(ctx, due); err != nil {
+				return err
+			}
+			var from []float64
+			if idx > 0 {
+				from = last
+			}
+			if err := s.writeStreamed(ctx, from, clamped, p.Time-prev, vel, speed, accel); err != nil {
+				return err
 			}
 			prev, idx, last = p.Time, idx+1, clamped
 		}
@@ -190,17 +164,20 @@ func (s *so101) closeStreamStartGap(ctx context.Context, target []float64, speed
 	return err
 }
 
-// streamProfile is the optional speed-profiled streaming mode (stream_speed_margin).
-type streamProfile struct {
-	margin, minDegS, accelDegS2 float64
-	substeps                    int
-}
+// Speed-profile constants for streamed points after the first. On the L2 circle at 50 mm/s,
+// margin 1.3 with a 10 deg/s floor cut one tick of lag on every joint vs. Speed 0 / Acc 0,
+// and a 3000 deg/s² acceleration limit gave that back (diff-ik results 2026-11, phase 3c1),
+// so acceleration stays unlimited (Acc 0).
+const (
+	streamMargin  = 1.3
+	streamMinDegS = 10.0
+)
 
-// writeStreamed writes one streamed goal: speed-profiled from `from` over dt when
-// stream_speed_margin is set and there is a previous goal, else the unbounded 0/0 profile.
+// writeStreamed writes one streamed goal: speed-profiled from `from` over dt when there is a
+// previous goal, else (the first point) the unbounded 0/0 profile.
 func (s *so101) writeStreamed(ctx context.Context, from, to []float64, dt time.Duration, vel []float64, speed, accel float64) error {
-	if from != nil && s.stream.margin > 0 {
-		if err := s.controller.MoveServosWithProfiles(ctx, s.armServoIDs, to, s.stream.profiles(from, to, dt, vel)); err != nil {
+	if from != nil {
+		if err := s.controller.MoveServosWithProfiles(ctx, s.armServoIDs, to, profiles(from, to, dt, vel)); err != nil {
 			return fmt.Errorf("failed to move SO-101 arm: %w", err)
 		}
 		return nil
@@ -208,30 +185,26 @@ func (s *so101) writeStreamed(ctx context.Context, from, to []float64, dt time.D
 	return s.moveJointsUniform(ctx, to, speed, accel, true, false)
 }
 
-// profiles gives each joint a goal speed of margin × |Δq| / dt (floored at minDegS) so the
-// servo reaches the new point at about the time the next one is due, instead of slamming to it
-// at max speed and stopping. When vel (rad/s, the point's target velocities) has one entry per
-// joint, margin × |vel| is used instead of the Δq/dt estimate. Acceleration is accelDegS2, or
-// unlimited when 0; the producer's Constraints.Accelerations are ignored because the Acc
-// register floors at ~43 deg/s² and is shared for accel and decel.
-func (sp streamProfile) profiles(from, to []float64, dt time.Duration, vel []float64) []controller.ServoProfile {
+// profiles gives each joint a goal speed of streamMargin × |Δq| / dt (floored at
+// streamMinDegS) so the servo reaches the new point at about the time the next one is due,
+// instead of slamming to it at max speed and stopping. When vel (rad/s, the point's target
+// velocities) has a finite entry per joint, streamMargin × |vel| is used instead of the Δq/dt
+// estimate. Acceleration is unlimited; the producer's Constraints.Accelerations are ignored
+// because the Acc register floors at ~43 deg/s² and is shared for accel and decel.
+func profiles(from, to []float64, dt time.Duration, vel []float64) []controller.ServoProfile {
 	out := make([]controller.ServoProfile, len(to))
-	acc := 0 // unlimited
-	if sp.accelDegS2 > 0 {
-		acc = servo.DegPerSecSqToAccUnits(sp.accelDegS2)
-	}
 	for i := range to {
 		v := math.Inf(1) // dt <= 0: no basis for a speed, so max speed (register 0)
 		if len(vel) == len(to) && !math.IsNaN(vel[i]) && !math.IsInf(vel[i], 0) {
-			v = max(sp.margin*math.Abs(vel[i])*180/math.Pi, sp.minDegS)
+			v = max(streamMargin*math.Abs(vel[i])*180/math.Pi, streamMinDegS)
 		} else if dt > 0 {
-			v = max(sp.margin*math.Abs(to[i]-from[i])*180/math.Pi/dt.Seconds(), sp.minDegS)
+			v = max(streamMargin*math.Abs(to[i]-from[i])*180/math.Pi/dt.Seconds(), streamMinDegS)
 		}
 		steps := 0
 		if !math.IsInf(v, 1) {
 			steps = servo.DegPerSecToStepsPerSec(v)
 		}
-		out[i] = controller.ServoProfile{SpeedSteps: steps, AccUnits: acc}
+		out[i] = controller.ServoProfile{SpeedSteps: steps} // AccUnits 0: unlimited
 	}
 	return out
 }

@@ -111,24 +111,6 @@ type SO101ArmConfig struct {
 	// lookahead than a slow one, because the servo's deceleration distance grows with the
 	// square of its speed. Set this only to override that. Valid range 0.1-45.
 	WaypointLookaheadDeg float64 `json:"waypoint_lookahead_deg,omitempty"`
-
-	// StreamSpeedMargin, when > 0, gives each streamed point a per-joint goal speed of
-	// margin × |Δq| / Δt (or margin × |v| when the point's Constraints.Velocities has one entry per
-	// joint) instead of the unbounded 0/0 profile, so each servo glides between
-	// waypoints rather than jumping to each one and stopping. 0 or unset keeps the unbounded
-	// profile. Valid range [1, 5]. See docs/arm.md, "Streaming trajectories".
-	StreamSpeedMargin float64 `json:"stream_speed_margin,omitempty"`
-	// StreamMinSpeedDegS floors that per-joint speed, so a joint that has fallen behind its
-	// goal is not held to a crawl. Only used with StreamSpeedMargin. Default 0 (no floor).
-	StreamMinSpeedDegS float64 `json:"stream_min_speed_deg_s,omitempty"`
-	// StreamAccelDegS2 is the acceleration register for speed-profiled streamed points, in
-	// deg/s². 0 or unset keeps acceleration unlimited. Only used with StreamSpeedMargin.
-	StreamAccelDegS2 float64 `json:"stream_accel_deg_s2,omitempty"`
-	// StreamSubsteps, when > 1, writes that many evenly spaced goals per streamed point:
-	// N-1 interpolated between the previous point and this one, then the point at its due
-	// time. The producer must send each point at least one interval before it is due, or the
-	// substeps are written late, all at once. 0 or 1 is off. Valid range 0-10.
-	StreamSubsteps int `json:"stream_substeps,omitempty"`
 }
 
 // ManualModeConfig tunes hand-guided ("manual") mode. All fields optional;
@@ -198,15 +180,6 @@ func (cfg *SO101ArmConfig) Validate(path string) ([]string, []string, error) {
 	// NaN is checked explicitly: every comparison against it is false, so a NaN would pass a
 	// range check and then make the dwell's `remaining <= lookahead` test false forever --
 	// every waypoint would burn its full timeout.
-	if m := cfg.StreamSpeedMargin; m != 0 && !(m >= 1 && m <= 5) {
-		return nil, nil, fmt.Errorf("stream_speed_margin must be 0 or in [1,5], got %v", m)
-	}
-	if cfg.StreamSubsteps < 0 || cfg.StreamSubsteps > 10 {
-		return nil, nil, fmt.Errorf("stream_substeps must be in [0,10], got %d", cfg.StreamSubsteps)
-	}
-	if !(cfg.StreamMinSpeedDegS >= 0) || !(cfg.StreamAccelDegS2 >= 0) {
-		return nil, nil, fmt.Errorf("stream_min_speed_deg_s and stream_accel_deg_s2 must be >= 0")
-	}
 	if _, err := servo.ArmGainsFor(cfg.ServoGainProfile); err != nil {
 		return nil, nil, err
 	}
@@ -246,10 +219,6 @@ type so101 struct {
 	// move from that move's own speed and acceleration. Set once in NewSO101 and never
 	// mutated, same as goalCloud.
 	lookaheadDeg float64
-
-	// stream is the speed-profiled streaming config (StreamSpeedMargin and friends). Set once
-	// in NewSO101 and never mutated, same as goalCloud.
-	stream streamProfile
 
 	// readJoints, when non-nil, replaces the bus read behind currentJoints. Tests only.
 	readJoints func(context.Context) ([]float64, error)
@@ -394,10 +363,6 @@ func NewSO101(ctx context.Context, deps resource.Dependencies, name resource.Nam
 		initCtx:      ctx, // Store initialization context
 
 		lookaheadDeg: conf.WaypointLookaheadDeg,
-		stream: streamProfile{
-			margin: conf.StreamSpeedMargin, minDegS: conf.StreamMinSpeedDegS, accelDegS2: conf.StreamAccelDegS2,
-			substeps: conf.StreamSubsteps,
-		},
 	}
 
 	logger.Debugf("SO-101 configured with speed: %.1f deg/s, acceleration: %.1f deg/s², "+
