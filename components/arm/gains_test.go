@@ -246,3 +246,33 @@ func TestServoInitializationRespectsDisableServoGainsForDeadband(t *testing.T) {
 
 	assert.Equal(t, []byte{1}, ft.Register(1, feetech.RegClockwiseDeadband.Address))
 }
+
+func TestServoInitializationWritesTheSmoothProfile(t *testing.T) {
+	ft := testfake.NewFakeTransport()
+	seedGains(ft, 32, 32, 0, 1, 2, 3, 4, 5, 6)
+	seedDeadband(ft, 1, 1, 2, 3, 4, 5, 6)
+	s := gainsTestArm(t, ft, &SO101ArmConfig{ServoGainProfile: "smooth"})
+
+	require.NoError(t, s.initializeServos())
+
+	for _, id := range []int{1, 2, 3, 4, 5} {
+		assert.Equal(t, byte(16), readServoGain(t, s, id, "p_gain"), "servo %d", id)
+		assert.Equal(t, byte(32), readServoGain(t, s, id, "d_gain"), "servo %d", id)
+		assert.Equal(t, byte(0), readServoGain(t, s, id, "i_gain"), "servo %d", id)
+	}
+	// soft gains don't cure the gravity-free joints' hunting, so their deadband still applies
+	assert.Equal(t, []byte{3}, ft.Register(1, feetech.RegClockwiseDeadband.Address))
+	assert.Equal(t, []byte{3}, ft.Register(5, feetech.RegClockwiseDeadband.Address))
+	assert.Equal(t, []byte{1}, ft.Register(3, feetech.RegClockwiseDeadband.Address))
+}
+
+func TestValidateRejectsUnknownServoGainProfile(t *testing.T) {
+	cfg := &SO101ArmConfig{Port: "/dev/null", ServoGainProfile: "soft"}
+	_, _, err := cfg.Validate("")
+	require.ErrorContains(t, err, "servo_gain_profile")
+	for _, ok := range []string{"", "tuned", "smooth"} {
+		cfg := &SO101ArmConfig{Port: "/dev/null", ServoGainProfile: ok}
+		_, _, err := cfg.Validate("")
+		assert.NoError(t, err, "profile %q", ok)
+	}
+}
