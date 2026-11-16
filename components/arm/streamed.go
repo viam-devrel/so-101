@@ -29,7 +29,7 @@ const streamSettleDwellMs = 250
 // Constraints.Accelerations are ignored.
 //
 // Only the FIRST point is gated. A large jump between consecutive points, or a schedule
-// slip that lets the goal race ahead of the arm, reaches the servos unbounded; no policy
+// slip that lets the goal race ahead of the arm, reaches the servos ungated (at up to full speed); no policy
 // for either has been measured yet -- see docs/arm.md, "Streaming trajectories". extra is
 // accepted and ignored.
 func (s *so101) MoveThroughJointPositionsStreamed(

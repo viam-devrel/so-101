@@ -505,7 +505,7 @@ Enforcing acceleration costs some speed, because the servos now ramp instead of 
 `MoveThroughJointPositionsStreamed` (rdk and viam-server ≥ 1.1.0) follows the **producer's** timing: each `TrajectoryPoint` is written as one `SetGoals` packet at `start + Time`, with no position read in the loop. The first point is unbounded (`Speed 0 / Acc 0`); every later one is [speed-profiled](#speed-profile). It exists to measure time-scheduled streaming against [waypoint streams](#waypoint-streams); it is not a replacement for them.
 
 - `Time` must be `0` for the first point and strictly increasing; a violation fails the call.
-- **5° start gate**: if any joint is more than 5° from the first point, one profiled move gets it there first, then the clock starts. Only the first point is gated; a large jump between later points reaches the servos unbounded.
+- **5° start gate**: if any joint is more than 5° from the first point, one profiled move gets it there first, then the clock starts. Only the first point is gated; a large jump between later points reaches the servos ungated (at up to full speed).
 - Late points are written, not dropped. `extra` is ignored. `Constraints.Accelerations` are ignored (the Acc register floors at ~43 °/s² and is shared for accel and decel); `Constraints.Velocities` set the per-joint speed (below). One ack per non-empty batch.
 - After the last point the arm dwells, then waits for the servos to stop, so the call returns once the arm has arrived.
 - The move lock is held for the whole stream; `Stop()` ends it, even while waiting on the producer.
