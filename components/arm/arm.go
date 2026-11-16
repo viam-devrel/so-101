@@ -75,6 +75,12 @@ type SO101ArmConfig struct {
 	// tuned gains externally. See docs/arm.md, "Servo gains".
 	DisableServoGains bool `json:"disable_servo_gains,omitempty"`
 
+	// ServoGainProfile picks the gain table written at init: "tuned" (default) for tracking
+	// accuracy, or "smooth" (LeRobot's P16/D32/I0) for visibly smoother motion at the cost of
+	// several times the gravity droop and tens of ms more lag. Ignored when DisableServoGains
+	// is set. See docs/arm.md, "Servo gains".
+	ServoGainProfile string `json:"servo_gain_profile,omitempty"`
+
 	// OrientationToleranceDeg is the half-angle, in degrees, of the cone of acceptable
 	// end-effector approach directions around the goal orientation. Roll about that axis
 	// is NOT constrained. Valid range [0, 180]. Zero or unset means
@@ -199,6 +205,9 @@ func (cfg *SO101ArmConfig) Validate(path string) ([]string, []string, error) {
 	}
 	if !(cfg.StreamMinSpeedDegS >= 0) || !(cfg.StreamAccelDegS2 >= 0) {
 		return nil, nil, fmt.Errorf("stream_min_speed_deg_s and stream_accel_deg_s2 must be >= 0")
+	}
+	if _, err := servo.ArmGainsFor(cfg.ServoGainProfile); err != nil {
+		return nil, nil, err
 	}
 	if t := cfg.WaypointLookaheadDeg; t != 0 {
 		if math.IsNaN(t) || t < servo.MinLookaheadDeg || t > servo.MaxLookaheadDeg {
@@ -469,7 +478,8 @@ func (s *so101) doServoInitialization() error {
 	s.logger.Debug("All servos ping successful")
 
 	if !s.cfg.DisableServoGains {
-		applyServoGains(ctx, s.controller, s.armServoIDs, servo.DefaultArmGains, s.logger)
+		gains, _ := servo.ArmGainsFor(s.cfg.ServoGainProfile) // validated in Validate
+		applyServoGains(ctx, s.controller, s.armServoIDs, gains, s.logger)
 	}
 
 	// Enable torque for all servos (controller manages all 6)

@@ -35,6 +35,7 @@ The following attributes are available for the arm component:
 | `mesh_decimation_ratios` | []float | Optional | Per-mesh simplification ratios, one per arm link in document order (base, shoulder, upper_arm, lower_arm, wrist). Only values strictly inside `(0, 1)` decimate; lower is more aggressive. Used only with `use_urdf`. Defaults to `0.9` for all five. |
 | `manual_mode`      | object   | Optional     | Tuning for hand-guided [manual mode](#manual-mode) (see below). Omit for the built-in defaults. |
 | `disable_servo_gains` | bool  | Optional     | When `true`, leaves the servos' P/D/I registers untouched at init instead of writing the tuned defaults. Set it if you tuned gains externally (e.g. with `pidtune apply`). Default `false`. See [Servo gains](#servo-gains). |
+| `servo_gain_profile` | string | Optional | Gain table written at init: `"tuned"` (default) for tracking accuracy, or `"smooth"` (LeRobot's P16/D32/I0) for visibly smoother motion at the cost of several times the gravity droop and extra lag. Ignored when `disable_servo_gains` is `true`. See [Servo gains](#servo-gains). |
 | `orientation_tolerance_deg` | float | Optional | Half-angle, in degrees, of the cone of acceptable end-effector approach directions around the goal orientation, used by `MoveToPosition`. **Roll about that axis is NOT constrained.** Range `[0, 180]`; `0`/unset means `30`. See [Approach-axis orientation planning](#approach-axis-orientation-planning). |
 | `position_tolerance_mm` | float | Optional | Per-axis positional leeway, in millimetres, of the `MoveToPosition` goal cloud. Default `1.0`. See [Approach-axis orientation planning](#approach-axis-orientation-planning). |
 **If you're building and setting up an arm for the first time, please see the [calibration sensor component](calibration.md#model-devrelso101calibration) for setup instructions.**
@@ -535,16 +536,35 @@ Passing both `goal_metric_type` and `pose_cloud` in the same `extra` map is an e
 
 The tuned table, against a stock `32/32/0` (gripper `16/32/0`):
 
-| servo id | joint | P | D | I |
-|---|---|---|---|---|
-| 1 | shoulder pan | 32 | 48 | 0 |
-| 2 | shoulder lift | 48 | 64 | 2 |
-| 3 | elbow | 48 | 64 | 4 |
-| 4 | wrist flex | 48 | 64 | 2 |
-| 5 | wrist roll | 48 | 48 | 0 |
-| 6 | gripper | *untested — never written* | | |
+| servo id | joint | P | D | I | deadband (CW/CCW) |
+|---|---|---|---|---|---|
+| 1 | shoulder pan | 32 | 48 | 0 | 3 |
+| 2 | shoulder lift | 48 | 64 | 2 | *as found (stock 1)* |
+| 3 | elbow | 48 | 64 | 4 | *as found (stock 1)* |
+| 4 | wrist flex | 48 | 64 | 2 | *as found (stock 1)* |
+| 5 | wrist roll | 48 | 48 | 0 | 3 |
+| 6 | gripper | *untested — never written* | | | |
 
 Stock `P=32` is too weak for the gravity-loaded joints: at `I=0` they park at a permanent steady-state error scaling as `1/P`, and only integral gain removes it. On joint 2 the error drops ~4×, **0.90° → 0.22°**. The gravity-free joints need no integral term. Nothing exceeds `P=48` — `P=64` oscillated at every `D` tested.
+
+**Deadband on the gravity-free joints.** At the stock deadband of 1, the shoulder pan and wrist roll hunt while holding: about 10 counts (≈ 0.9°) peak to peak, visible by eye, at any pose and with nothing streaming. Gravity preloads the other joints, and they hold still. Measured on one arm, with a step test of 40 counts out and back at 200 counts/s, then 3 s holding:
+- raising D from 48 to 64 changed nothing;
+- lowering the minimum startup force from 16 to 8 changed nothing;
+- deadband 2 still hunted after a move (7–11 counts);
+- deadband 3 held at 0–1 counts.
+
+The cost is a settle error of up to 3 counts (0.26°). The same tests on the elbow, which occasionally hunts and has the arm's worst stick-slip, showed no gain from I, deadband or startup-force changes. That points at backlash and friction, so the loaded joints keep their stock deadband. Like the gains, the deadband is skipped when the servo already holds the value, and `disable_servo_gains` leaves it untouched.
+
+**Gain profiles.** `servo_gain_profile: "smooth"` writes LeRobot's SO-101 follower gains (P16/D32/I0) to every arm servo instead of the tuned table. It keeps deadband 3 on the pan and wrist roll, because soft gains don't stop their hunting. Measured on one arm, L2 streaming at 50 Hz, against `"tuned"`:
+
+| | `tuned` | `smooth` |
+|---|---|---|
+| Joint roughness (RMS 2nd difference, circle at 50 mm/s) | 0.16–0.39° | 0.07–0.11° |
+| Lag, loaded joints | 73–102 ms | 108–159 ms |
+| Gravity droop at a mid-reach pose (end effector) | 0.9 mm | 4.3 mm; 10.9 mm and 4° about 50 mm further out |
+| Feedforward circle tracking, mean / max | 3.9 / 8.1 mm | 15.2 / 27.9 mm |
+
+Use `"smooth"` when the motion matters more than precision, for example teleop, or a policy that corrects from a camera. Anything that converges on a pose (servoing, IK) needs tolerances widened to match the droop. Switching back to `"tuned"` rewrites the table. The integral terms take a few seconds to remove the extra droop.
 
 These are EEPROM writes applied during servo init, so they run on every `Reconfigure`; each register is skipped when the servo already holds the value. Servos outside the arm's own `servo_ids` are never written, and a failed write does not fail arm construction.
 

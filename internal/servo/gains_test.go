@@ -31,3 +31,15 @@ func TestDefaultArmGainsInvariants(t *testing.T) {
 		t.Fatal("servo 6 (gripper) is untested and must not carry a tuned default")
 	}
 }
+
+func TestArmGainsFor(t *testing.T) {
+	for profile, want := range map[string]map[int]Gains{"": DefaultArmGains, "tuned": DefaultArmGains, "smooth": SmoothArmGains} {
+		got, err := ArmGainsFor(profile)
+		if err != nil || got[2] != want[2] {
+			t.Errorf("ArmGainsFor(%q) = %v, %v", profile, got[2], err)
+		}
+	}
+	if _, err := ArmGainsFor("lerobot"); err == nil {
+		t.Error("unknown profile accepted")
+	}
+}
