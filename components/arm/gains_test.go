@@ -195,3 +195,54 @@ func readServoGain(t *testing.T, s *so101, id int, name string) byte {
 	require.Len(t, got, 1)
 	return got[0]
 }
+
+func seedDeadband(ft *testfake.FakeTransport, db byte, ids ...int) {
+	for _, id := range ids {
+		ft.SetRegister(id, feetech.RegClockwiseDeadband.Address, []byte{db})
+		ft.SetRegister(id, feetech.RegCounterClockwiseDeadband.Address, []byte{db})
+	}
+}
+
+// The gravity-free joints (pan 1, roll 5) hunt ±5 counts while holding at the stock deadband
+// of 1; 3 stops it (docs/arm.md, "Servo gains"). The loaded joints keep their own value.
+func TestServoInitializationWritesTheTunedDeadband(t *testing.T) {
+	ft := testfake.NewFakeTransport()
+	seedGains(ft, 32, 32, 0, 1, 2, 3, 4, 5, 6)
+	seedDeadband(ft, 1, 1, 2, 3, 4, 5, 6)
+	s := gainsTestArm(t, ft, &SO101ArmConfig{})
+
+	require.NoError(t, s.initializeServos())
+
+	for id, want := range map[int]byte{1: 3, 2: 1, 3: 1, 4: 1, 5: 3, 6: 1} {
+		for _, addr := range []byte{feetech.RegClockwiseDeadband.Address, feetech.RegCounterClockwiseDeadband.Address} {
+			assert.Equal(t, []byte{want}, ft.Register(id, addr), "servo %d register %d", id, addr)
+		}
+	}
+}
+
+func TestServoInitializationSkipsUnchangedDeadband(t *testing.T) {
+	ft := testfake.NewFakeTransport()
+	for id, g := range servo.DefaultArmGains {
+		seedGains(ft, g.P, g.D, g.I, id)
+	}
+	seedDeadband(ft, 3, 1, 5)
+	s := gainsTestArm(t, ft, &SO101ArmConfig{})
+
+	require.NoError(t, s.initializeServos())
+
+	for _, id := range []int{1, 5} {
+		assert.Zero(t, ft.WriteCount(id, feetech.RegClockwiseDeadband.Address), "servo %d CW deadband rewritten", id)
+		assert.Zero(t, ft.WriteCount(id, feetech.RegLock.Address), "servo %d EEPROM unlocked for a no-op", id)
+	}
+}
+
+func TestServoInitializationRespectsDisableServoGainsForDeadband(t *testing.T) {
+	ft := testfake.NewFakeTransport()
+	seedGains(ft, 32, 32, 0, 1, 2, 3, 4, 5, 6)
+	seedDeadband(ft, 1, 1, 5)
+	s := gainsTestArm(t, ft, &SO101ArmConfig{DisableServoGains: true})
+
+	require.NoError(t, s.initializeServos())
+
+	assert.Equal(t, []byte{1}, ft.Register(1, feetech.RegClockwiseDeadband.Address))
+}

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -531,6 +532,24 @@ func (h *ControllerHandle) WriteServoRegister(ctx context.Context, servoID int, 
 			return fmt.Errorf("servo %d not available", servoID)
 		}
 		return servo.WriteRegister(ctx, registerName, data)
+	})
+}
+
+// WriteServoEEPROMByte writes one EEPROM byte by address, unlocking the EEPROM (lock register)
+// around it, unless the servo already holds that value: the registers are EEPROM and init
+// rewrites the same values every time, so the skip is a wear guard. It exists for registers
+// feetech-servo has no name for, such as the CW/CCW deadbands. The re-lock is always attempted.
+func (h *ControllerHandle) WriteServoEEPROMByte(ctx context.Context, servoID int, addr, want byte) error {
+	return h.withSession(func(sess *busSession) error {
+		if cur, err := sess.bus.ReadRegister(ctx, servoID, addr, 1); err == nil && len(cur) == 1 && cur[0] == want {
+			return nil
+		}
+		if err := sess.bus.WriteRegister(ctx, servoID, feetech.RegLock.Address, []byte{0}); err != nil {
+			return err
+		}
+		werr := sess.bus.WriteRegister(ctx, servoID, addr, []byte{want})
+		lerr := sess.bus.WriteRegister(ctx, servoID, feetech.RegLock.Address, []byte{1})
+		return errors.Join(werr, lerr)
 	})
 }
 

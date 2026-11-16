@@ -535,16 +535,24 @@ Passing both `goal_metric_type` and `pose_cloud` in the same `extra` map is an e
 
 The tuned table, against a stock `32/32/0` (gripper `16/32/0`):
 
-| servo id | joint | P | D | I |
-|---|---|---|---|---|
-| 1 | shoulder pan | 32 | 48 | 0 |
-| 2 | shoulder lift | 48 | 64 | 2 |
-| 3 | elbow | 48 | 64 | 4 |
-| 4 | wrist flex | 48 | 64 | 2 |
-| 5 | wrist roll | 48 | 48 | 0 |
-| 6 | gripper | *untested — never written* | | |
+| servo id | joint | P | D | I | deadband (CW/CCW) |
+|---|---|---|---|---|---|
+| 1 | shoulder pan | 32 | 48 | 0 | 3 |
+| 2 | shoulder lift | 48 | 64 | 2 | *as found (stock 1)* |
+| 3 | elbow | 48 | 64 | 4 | *as found (stock 1)* |
+| 4 | wrist flex | 48 | 64 | 2 | *as found (stock 1)* |
+| 5 | wrist roll | 48 | 48 | 0 | 3 |
+| 6 | gripper | *untested — never written* | | | |
 
 Stock `P=32` is too weak for the gravity-loaded joints: at `I=0` they park at a permanent steady-state error scaling as `1/P`, and only integral gain removes it. On joint 2 the error drops ~4×, **0.90° → 0.22°**. The gravity-free joints need no integral term. Nothing exceeds `P=48` — `P=64` oscillated at every `D` tested.
+
+**Deadband on the gravity-free joints.** At the stock deadband of 1, the shoulder pan and wrist roll hunt while holding: about 10 counts (≈ 0.9°) peak to peak, visible by eye, at any pose and with nothing streaming. Gravity preloads the other joints, and they hold still. Measured on one arm, with a step test of 40 counts out and back at 200 counts/s, then 3 s holding:
+- raising D from 48 to 64 changed nothing;
+- lowering the minimum startup force from 16 to 8 changed nothing;
+- deadband 2 still hunted after a move (7–11 counts);
+- deadband 3 held at 0–1 counts.
+
+The cost is a settle error of up to 3 counts (0.26°). The same tests on the elbow, which occasionally hunts and has the arm's worst stick-slip, showed no gain from I, deadband or startup-force changes. That points at backlash and friction, so the loaded joints keep their stock deadband. Like the gains, the deadband is skipped when the servo already holds the value, and `disable_servo_gains` leaves it untouched.
 
 These are EEPROM writes applied during servo init, so they run on every `Reconfigure`; each register is skipped when the servo already holds the value. Servos outside the arm's own `servo_ids` are never written, and a failed write does not fail arm construction.
 
