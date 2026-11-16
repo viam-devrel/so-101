@@ -55,6 +55,11 @@ func TestStreamProfileVelocities(t *testing.T) {
 	}
 	// Wrong length falls back to the dq/dt estimate, identical to nil.
 	base := sp.profiles(from, to, dt, nil)
+	// A non-finite velocity falls back per joint; finite joints keep theirs.
+	nf := sp.profiles(from, to, dt, []float64{math.NaN(), math.Inf(1), -4 * deg})
+	if nf[0] != base[0] || nf[1] != base[1] || nf[2].SpeedSteps != want[2] {
+		t.Errorf("non-finite velocities: %+v, want joints 0,1 = %+v,%+v and joint 2 floor", nf, base[0], base[1])
+	}
 	for _, bad := range [][]float64{{}, {40 * deg}, {1, 2, 3, 4}} {
 		g := sp.profiles(from, to, dt, bad)
 		for i := range base {

@@ -222,7 +222,7 @@ func (sp streamProfile) profiles(from, to []float64, dt time.Duration, vel []flo
 	}
 	for i := range to {
 		v := math.Inf(1) // dt <= 0: no basis for a speed, so max speed (register 0)
-		if len(vel) == len(to) {
+		if len(vel) == len(to) && !math.IsNaN(vel[i]) && !math.IsInf(vel[i], 0) {
 			v = max(sp.margin*math.Abs(vel[i])*180/math.Pi, sp.minDegS)
 		} else if dt > 0 {
 			v = max(sp.margin*math.Abs(to[i]-from[i])*180/math.Pi/dt.Seconds(), sp.minDegS)
