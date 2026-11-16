@@ -3,10 +3,12 @@ package arm
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"go.viam.com/rdk/components/arm"
 
+	"so_arm/internal/controller"
 	"so_arm/internal/servo"
 )
 
@@ -98,7 +100,12 @@ func (s *so101) MoveThroughJointPositionsStreamed(
 			if err := s.clock.WaitUntil(ctx, due); err != nil {
 				return err
 			}
-			if err := s.moveJointsUniform(ctx, clamped, speed, accel, true, false); err != nil {
+			if idx > 0 && s.stream.margin > 0 {
+				profiles := s.stream.profiles(last, clamped, p.Time-prev)
+				if err := s.controller.MoveServosWithProfiles(ctx, s.armServoIDs, clamped, profiles); err != nil {
+					return fmt.Errorf("failed to move SO-101 arm: %w", err)
+				}
+			} else if err := s.moveJointsUniform(ctx, clamped, speed, accel, true, false); err != nil {
 				return err
 			}
 			prev, idx, last = p.Time, idx+1, clamped
@@ -149,4 +156,32 @@ func (s *so101) closeStreamStartGap(ctx context.Context, target []float64, speed
 	s.logger.Debugf("streamed trajectory starts %.1f deg away; profiled move to its first point", gapDeg)
 	_, err = s.moveJoints(ctx, current, target, speed, accel, nil, true)
 	return err
+}
+
+// streamProfile is the optional speed-profiled streaming mode (stream_speed_margin).
+type streamProfile struct {
+	margin, minDegS, accelDegS2 float64
+}
+
+// profiles gives each joint a goal speed of margin × |Δq| / dt (floored at minDegS) so the
+// servo reaches the new point at about the time the next one is due, instead of slamming to it
+// at max speed and stopping. Acceleration is accelDegS2, or unlimited when 0.
+func (sp streamProfile) profiles(from, to []float64, dt time.Duration) []controller.ServoProfile {
+	out := make([]controller.ServoProfile, len(to))
+	acc := 0 // unlimited
+	if sp.accelDegS2 > 0 {
+		acc = servo.DegPerSecSqToAccUnits(sp.accelDegS2)
+	}
+	for i := range to {
+		v := math.Inf(1) // dt <= 0: no basis for a speed, so max speed (register 0)
+		if dt > 0 {
+			v = max(sp.margin*math.Abs(to[i]-from[i])*180/math.Pi/dt.Seconds(), sp.minDegS)
+		}
+		steps := 0
+		if !math.IsInf(v, 1) {
+			steps = servo.DegPerSecToStepsPerSec(v)
+		}
+		out[i] = controller.ServoProfile{SpeedSteps: steps, AccUnits: acc}
+	}
+	return out
 }
