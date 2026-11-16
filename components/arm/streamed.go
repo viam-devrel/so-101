@@ -97,16 +97,42 @@ func (s *so101) MoveThroughJointPositionsStreamed(
 				late++
 				maxLate = max(maxLate, behind)
 			}
-			if err := s.clock.WaitUntil(ctx, due); err != nil {
-				return err
-			}
-			if idx > 0 && s.stream.margin > 0 {
-				profiles := s.stream.profiles(last, clamped, p.Time-prev)
-				if err := s.controller.MoveServosWithProfiles(ctx, s.armServoIDs, clamped, profiles); err != nil {
-					return fmt.Errorf("failed to move SO-101 arm: %w", err)
+			if idx > 0 && s.stream.substeps > 1 {
+				// Interpolated goals between the previous point (written at its due time) and
+				// this one, so each servo gets n smaller steps per interval instead of one.
+				n := s.stream.substeps
+				step := (p.Time - prev) / time.Duration(n)
+				from := last
+				for k := 1; k < n; k++ {
+					sub := make([]float64, len(clamped))
+					for j := range sub {
+						sub[j] = last[j] + (clamped[j]-last[j])*float64(k)/float64(n)
+					}
+					if err := s.clock.WaitUntil(ctx, start.Add(prev+step*time.Duration(k))); err != nil {
+						return err
+					}
+					if err := s.writeStreamed(ctx, from, sub, step, speed, accel); err != nil {
+						return err
+					}
+					from = sub
 				}
-			} else if err := s.moveJointsUniform(ctx, clamped, speed, accel, true, false); err != nil {
-				return err
+				if err := s.clock.WaitUntil(ctx, due); err != nil {
+					return err
+				}
+				if err := s.writeStreamed(ctx, from, clamped, step, speed, accel); err != nil {
+					return err
+				}
+			} else {
+				if err := s.clock.WaitUntil(ctx, due); err != nil {
+					return err
+				}
+				var from []float64
+				if idx > 0 {
+					from = last
+				}
+				if err := s.writeStreamed(ctx, from, clamped, p.Time-prev, speed, accel); err != nil {
+					return err
+				}
 			}
 			prev, idx, last = p.Time, idx+1, clamped
 		}
@@ -161,6 +187,19 @@ func (s *so101) closeStreamStartGap(ctx context.Context, target []float64, speed
 // streamProfile is the optional speed-profiled streaming mode (stream_speed_margin).
 type streamProfile struct {
 	margin, minDegS, accelDegS2 float64
+	substeps                    int
+}
+
+// writeStreamed writes one streamed goal: speed-profiled from `from` over dt when
+// stream_speed_margin is set and there is a previous goal, else the unbounded 0/0 profile.
+func (s *so101) writeStreamed(ctx context.Context, from, to []float64, dt time.Duration, speed, accel float64) error {
+	if from != nil && s.stream.margin > 0 {
+		if err := s.controller.MoveServosWithProfiles(ctx, s.armServoIDs, to, s.stream.profiles(from, to, dt)); err != nil {
+			return fmt.Errorf("failed to move SO-101 arm: %w", err)
+		}
+		return nil
+	}
+	return s.moveJointsUniform(ctx, to, speed, accel, true, false)
 }
 
 // profiles gives each joint a goal speed of margin × |Δq| / dt (floored at minDegS) so the

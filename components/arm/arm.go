@@ -117,6 +117,11 @@ type SO101ArmConfig struct {
 	// StreamAccelDegS2 is the acceleration register for speed-profiled streamed points, in
 	// deg/s². 0 or unset keeps acceleration unlimited. Only used with StreamSpeedMargin.
 	StreamAccelDegS2 float64 `json:"stream_accel_deg_s2,omitempty"`
+	// StreamSubsteps, when > 1, writes that many evenly spaced goals per streamed point:
+	// N-1 interpolated between the previous point and this one, then the point at its due
+	// time. The producer must send each point at least one interval before it is due, or the
+	// substeps are written late, all at once. 0 or 1 is off. Valid range 0-10.
+	StreamSubsteps int `json:"stream_substeps,omitempty"`
 }
 
 // ManualModeConfig tunes hand-guided ("manual") mode. All fields optional;
@@ -188,6 +193,9 @@ func (cfg *SO101ArmConfig) Validate(path string) ([]string, []string, error) {
 	// every waypoint would burn its full timeout.
 	if m := cfg.StreamSpeedMargin; m != 0 && !(m >= 1 && m <= 5) {
 		return nil, nil, fmt.Errorf("stream_speed_margin must be 0 or in [1,5], got %v", m)
+	}
+	if cfg.StreamSubsteps < 0 || cfg.StreamSubsteps > 10 {
+		return nil, nil, fmt.Errorf("stream_substeps must be in [0,10], got %d", cfg.StreamSubsteps)
 	}
 	if !(cfg.StreamMinSpeedDegS >= 0) || !(cfg.StreamAccelDegS2 >= 0) {
 		return nil, nil, fmt.Errorf("stream_min_speed_deg_s and stream_accel_deg_s2 must be >= 0")
@@ -378,6 +386,7 @@ func NewSO101(ctx context.Context, deps resource.Dependencies, name resource.Nam
 		lookaheadDeg: conf.WaypointLookaheadDeg,
 		stream: streamProfile{
 			margin: conf.StreamSpeedMargin, minDegS: conf.StreamMinSpeedDegS, accelDegS2: conf.StreamAccelDegS2,
+			substeps: conf.StreamSubsteps,
 		},
 	}
 
