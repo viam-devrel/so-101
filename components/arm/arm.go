@@ -113,7 +113,8 @@ type SO101ArmConfig struct {
 	WaypointLookaheadDeg float64 `json:"waypoint_lookahead_deg,omitempty"`
 
 	// StreamSpeedMargin, when > 0, gives each streamed point a per-joint goal speed of
-	// margin × |Δq| / Δt instead of the unbounded 0/0 profile, so each servo glides between
+	// margin × |Δq| / Δt (or margin × |v| when the point's Constraints.Velocities has one entry per
+	// joint) instead of the unbounded 0/0 profile, so each servo glides between
 	// waypoints rather than jumping to each one and stopping. 0 or unset keeps the unbounded
 	// profile. Valid range [1, 5]. See docs/arm.md, "Streaming trajectories".
 	StreamSpeedMargin float64 `json:"stream_speed_margin,omitempty"`
