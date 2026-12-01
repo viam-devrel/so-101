@@ -107,11 +107,7 @@ func (s *so101) MoveThroughJointPositionsStreamed(
 			if err := s.clock.WaitUntil(ctx, due); err != nil {
 				return err
 			}
-			var from []float64
-			if idx > 0 {
-				from = last
-			}
-			if err := s.writeStreamed(ctx, from, clamped, p.Time-prev, vel, speed, accel); err != nil {
+			if err := s.writeStreamed(ctx, last, clamped, p.Time-prev, vel, speed, accel); err != nil {
 				return err
 			}
 			prev, idx, last = p.Time, idx+1, clamped
@@ -194,15 +190,11 @@ func (s *so101) writeStreamed(ctx context.Context, from, to []float64, dt time.D
 func profiles(from, to []float64, dt time.Duration, vel []float64) []controller.ServoProfile {
 	out := make([]controller.ServoProfile, len(to))
 	for i := range to {
-		v := math.Inf(1) // dt <= 0: no basis for a speed, so max speed (register 0)
+		steps := 0 // dt <= 0: no basis for a speed, so max speed (register 0)
 		if len(vel) == len(to) && !math.IsNaN(vel[i]) && !math.IsInf(vel[i], 0) {
-			v = max(streamMargin*math.Abs(vel[i])*180/math.Pi, streamMinDegS)
+			steps = servo.DegPerSecToStepsPerSec(max(streamMargin*math.Abs(vel[i])*180/math.Pi, streamMinDegS))
 		} else if dt > 0 {
-			v = max(streamMargin*math.Abs(to[i]-from[i])*180/math.Pi/dt.Seconds(), streamMinDegS)
-		}
-		steps := 0
-		if !math.IsInf(v, 1) {
-			steps = servo.DegPerSecToStepsPerSec(v)
+			steps = servo.DegPerSecToStepsPerSec(max(streamMargin*math.Abs(to[i]-from[i])*180/math.Pi/dt.Seconds(), streamMinDegS))
 		}
 		out[i] = controller.ServoProfile{SpeedSteps: steps} // AccUnits 0: unlimited
 	}

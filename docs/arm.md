@@ -511,7 +511,7 @@ Enforcing acceleration costs some speed, because the servos now ramp instead of 
 - The move lock is held for the whole stream; `Stop()` ends it, even while waiting on the producer.
 - rdk's arm client validates each point against the model's joint limits before sending. Those are the calibrated limits the module clamps to, as of the last (re)configure.
 
-<a id="speed-profile"></a>**Speed profile** (fixed, no attributes): each write after the first sets every servo's goal speed so it glides between waypoints instead of jumping to each one and stopping. The speed is `1.3 × |Velocities[i]|` (rad/s converted to °/s) when the point's `Constraints.Velocities` has one finite entry per joint (a non-finite entry falls back for that joint), otherwise `1.3 × |Δq| / Δt`; either is floored at 10 °/s. Acceleration is unlimited (`Acc 0`). The STS3215 goal speed is a cruise cap (trapezoid ending at rest at the goal), so the velocity is used as a magnitude only. On the L2 circle at 50 mm/s this cut one tick of lag on every joint versus `Speed 0 / Acc 0`; a 3000 °/s² acceleration limit gave that back. Interpolating several goals per point was tried and not adopted (same lag as a 5 ms lead, 4× the bus writes).
+<a id="speed-profile"></a>**Speed profile** (fixed, no attributes): each write after the first sets every servo's goal speed so it glides between waypoints instead of jumping to each one and stopping. The speed is `1.3 × |Velocities[i]|` (rad/s converted to °/s) when the point's `Constraints.Velocities` has one finite entry per joint (a non-finite entry falls back for that joint), otherwise `1.3 × |Δq| / Δt`; either is floored at 10 °/s. Acceleration is unlimited (`Acc 0`). The STS3215 goal speed is a cruise cap (trapezoid ending at rest at the goal), so the velocity is used as a magnitude only.
 
 The simulated arm re-targets its interpolator at each point's time. One log line per stream reports gate, late points, settle and wall time.
 
@@ -549,22 +549,9 @@ The tuned table, against a stock `32/32/0` (gripper `16/32/0`):
 
 Stock `P=32` is too weak for the gravity-loaded joints: at `I=0` they park at a permanent steady-state error scaling as `1/P`, and only integral gain removes it. On joint 2 the error drops ~4×, **0.90° → 0.22°**. The gravity-free joints need no integral term. Nothing exceeds `P=48` — `P=64` oscillated at every `D` tested.
 
-**Deadband on the gravity-free joints.** At the stock deadband of 1, the shoulder pan and wrist roll hunt while holding: about 10 counts (≈ 0.9°) peak to peak, visible by eye, at any pose and with nothing streaming. Gravity preloads the other joints, and they hold still. Measured on one arm, with a step test of 40 counts out and back at 200 counts/s, then 3 s holding:
-- raising D from 48 to 64 changed nothing;
-- lowering the minimum startup force from 16 to 8 changed nothing;
-- deadband 2 still hunted after a move (7–11 counts);
-- deadband 3 held at 0–1 counts.
+**Deadband on the gravity-free joints.** At the stock deadband of 1, the shoulder pan and wrist roll hunt visibly while holding; gravity preloads the other joints, so they hold still. Deadband 3 stops the hunting at the cost of up to 3 counts (0.26°) of settle error. Like the gains, the deadband is skipped when the servo already holds the value, and `disable_servo_gains` leaves it untouched.
 
-The cost is a settle error of up to 3 counts (0.26°). The same tests on the elbow, which occasionally hunts and has the arm's worst stick-slip, showed no gain from I, deadband or startup-force changes. That points at backlash and friction, so the loaded joints keep their stock deadband. Like the gains, the deadband is skipped when the servo already holds the value, and `disable_servo_gains` leaves it untouched.
-
-**Gain profiles.** `servo_gain_profile: "smooth"` writes LeRobot's SO-101 follower gains (P16/D32/I0) to every arm servo instead of the tuned table. It keeps deadband 3 on the pan and wrist roll, because soft gains don't stop their hunting. Measured on one arm, L2 streaming at 50 Hz, against `"tuned"`:
-
-| | `tuned` | `smooth` |
-|---|---|---|
-| Joint roughness (RMS 2nd difference, circle at 50 mm/s) | 0.16–0.39° | 0.07–0.11° |
-| Lag, loaded joints | 73–102 ms | 108–159 ms |
-| Gravity droop at a mid-reach pose (end effector) | 0.9 mm | 4.3 mm; 10.9 mm and 4° about 50 mm further out |
-| Feedforward circle tracking, mean / max | 3.9 / 8.1 mm | 15.2 / 27.9 mm |
+**Gain profiles.** `servo_gain_profile: "smooth"` writes LeRobot's SO-101 follower gains (P16/D32/I0) to every arm servo instead of the tuned table. It keeps deadband 3 on the pan and wrist roll, because soft gains don't stop their hunting. Motion is visibly smoother, but gravity droop is several times larger and the loaded joints lag more.
 
 Use `"smooth"` when the motion matters more than precision, for example teleop, or a policy that corrects from a camera. Anything that converges on a pose (servoing, IK) needs tolerances widened to match the droop. Switching back to `"tuned"` rewrites the table. The integral terms take a few seconds to remove the extra droop.
 

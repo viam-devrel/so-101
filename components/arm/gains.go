@@ -38,7 +38,7 @@ func applyServoGains(ctx context.Context, h *controller.ControllerHandle, ids []
 		if !ok {
 			continue
 		}
-		ok = true
+		failed := false
 		for _, w := range []struct {
 			name string
 			want byte
@@ -46,11 +46,11 @@ func applyServoGains(ctx context.Context, h *controller.ControllerHandle, ids []
 			if err := writeGainIfChanged(ctx, h, id, w.name, w.want); err != nil {
 				logger.Warnf("servo %d: %s write failed; leaving it and this servo's "+
 					"remaining gains as found: %v", id, w.name, err)
-				ok = false
+				failed = true
 				break
 			}
 		}
-		if !ok || g.Deadband == 0 {
+		if failed || g.Deadband == 0 {
 			continue
 		}
 		for _, addr := range []byte{feetech.RegClockwiseDeadband.Address, feetech.RegCounterClockwiseDeadband.Address} {

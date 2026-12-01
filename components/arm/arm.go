@@ -177,12 +177,13 @@ func (cfg *SO101ArmConfig) Validate(path string) ([]string, []string, error) {
 		return nil, nil, err
 	}
 
-	// NaN is checked explicitly: every comparison against it is false, so a NaN would pass a
-	// range check and then make the dwell's `remaining <= lookahead` test false forever --
-	// every waypoint would burn its full timeout.
 	if _, err := servo.ArmGainsFor(cfg.ServoGainProfile); err != nil {
 		return nil, nil, err
 	}
+
+	// NaN is checked explicitly: every comparison against it is false, so a NaN would pass a
+	// range check and then make the dwell's `remaining <= lookahead` test false forever --
+	// every waypoint would burn its full timeout.
 	if t := cfg.WaypointLookaheadDeg; t != 0 {
 		if math.IsNaN(t) || t < servo.MinLookaheadDeg || t > servo.MaxLookaheadDeg {
 			return nil, nil, fmt.Errorf("waypoint_lookahead_deg must be in [%g,%g], got %v",
