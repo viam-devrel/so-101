@@ -567,9 +567,14 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   error, so `initializeServosWithRetry` never re-runs for a gain failure alone). The read-first
   skip is the EEPROM wear guard, and it runs on every `Reconfigure` as well as up to 3× within
   one bring-up. `servo.Gains` fields are `byte`, not `int`, so an out-of-range retune is a
-  compile error rather than a silent truncation to less damping. Config is one
-  `disable_servo_gains` bool; there are no per-joint overrides — `pidtune apply` is the
-  escape hatch for a differently-tuned arm.
+  compile error rather than a silent truncation to less damping. Config is the
+  `disable_servo_gains` bool plus `servo_gain_profile` (`tuned`/`smooth`); there are no
+  per-joint overrides — `pidtune apply` is the escape hatch for a differently-tuned arm.
+  **The profile's wiring in `doServoInitialization` is untested** (hardware-only path, like
+  `NewSO101`'s goal cloud): reverting it to `DefaultArmGains` leaves the suite green.
+  Deadband (registers 26/27) is written only after all three gains succeed, via
+  `WriteServoEEPROMByte` because feetech-servo has no register NAME for it; it is never
+  reset, so `disable_servo_gains` leaves a previously written 3 in place.
 - **A streamed setpoint gets Speed 0 AND Acc 0 AND no coordination read; a profiled move gets
   none of the three.** The `"streamed": true` key in `MoveToJointPositions`'s `extra` map
   (`components/arm/motion.go`) branches to `moveJointsUniform` before the `currentJoints()` read
@@ -603,15 +608,21 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   through `tolerateCondition`; a new read path must too. Since feetech-servo v0.7.1 *writes*
   also return nil on condition-only flags, nothing on main can infer "overloaded" from a
   write failure.
-- **`MoveThroughJointPositionsStreamed` is time-scheduled and UNBOUNDED; the 5° gate is what
-  makes that safe.** Each point goes out on the `streamed` path (`Speed 0 / Acc 0`, one
-  `SetGoals` packet) at `start + p.Time`, via `servo.Clock` so tests never sleep. Before the
+- **`MoveThroughJointPositionsStreamed` is time-scheduled and UNGATED; the 5° gate is what
+  makes that safe.** Each point goes out as one `SetGoals` packet at `start + p.Time`, via
+  `servo.Clock` so tests never sleep. Only the FIRST point uses the `streamed` path
+  (`Speed 0 / Acc 0`); every later one is speed-profiled by `profiles` -- `1.3 × |vel|` from
+  `Constraints.Velocities` when finite, else `1.3 × |Δq|/Δt`, floored at 10 °/s, Acc still 0 --
+  so the servo glides to the point instead of slamming there at max speed and stopping. That is
+  a cruise cap, not a bound: a mid-stream jump still runs at up to the capped speed with no
+  gate. This is the streamed-path exception to "a streamed setpoint gets Speed 0" above. Before the
   first point, `closeStreamStartGap` (`components/arm/streamed.go`) reads once and runs one
   profiled `moveJoints` if any joint is > `streamStartGapDeg` away -- the same 5 as teleop's
   `maxStreamStartGapDeg`, duplicated because components must not import services. ONLY the
-  first point is gated; a mid-stream jump or a schedule slip reaches the servos unbounded, and
+  first point is gated; a mid-stream jump or a schedule slip reaches the servos ungated, and
   `TestStreamedDoesNotGateAMidStreamJump` pins that so a later policy is a visible change. Late
-  points are WRITTEN, not dropped (no policy has been measured). `Constraints` are ignored. Both
+  points are WRITTEN, not dropped (no policy has been measured). `Constraints.Accelerations` are
+  ignored (the Acc register floors at ~43 °/s² and serves accel and decel alike). Both
   arms receive batches with a `select` on `ctx.Done()` rather than `range batches`, because
   `Stop`'s `opMgr.CancelRunning` blocks until the op returns and cancelling our ctx does not
   close the channel (the server's recv goroutine watches the stream ctx). Requires rdk ≥ v1.1.0

@@ -3,6 +3,8 @@ package arm
 import (
 	"context"
 
+	"github.com/hipsterbrown/feetech-servo/feetech"
+
 	"go.viam.com/rdk/logging"
 
 	"so_arm/internal/controller"
@@ -23,7 +25,7 @@ func writeGainIfChanged(ctx context.Context, h *controller.ControllerHandle, id 
 	return h.WriteServoRegister(ctx, id, name, []byte{want})
 }
 
-// applyServoGains writes the tuned P/D/I table to the arm's own servos.
+// applyServoGains writes the tuned P/D/I table, then any deadband, to the arm's own servos.
 //
 // D, then I, then P, and a failed write BREAKS out for that servo: a non-zero I is only
 // stable against a raised D, so damping-first makes every prefix of the sequence at least as
@@ -36,6 +38,7 @@ func applyServoGains(ctx context.Context, h *controller.ControllerHandle, ids []
 		if !ok {
 			continue
 		}
+		failed := false
 		for _, w := range []struct {
 			name string
 			want byte
@@ -43,6 +46,16 @@ func applyServoGains(ctx context.Context, h *controller.ControllerHandle, ids []
 			if err := writeGainIfChanged(ctx, h, id, w.name, w.want); err != nil {
 				logger.Warnf("servo %d: %s write failed; leaving it and this servo's "+
 					"remaining gains as found: %v", id, w.name, err)
+				failed = true
+				break
+			}
+		}
+		if failed || g.Deadband == 0 {
+			continue
+		}
+		for _, addr := range []byte{feetech.RegClockwiseDeadband.Address, feetech.RegCounterClockwiseDeadband.Address} {
+			if err := h.WriteServoEEPROMByte(ctx, id, addr, g.Deadband); err != nil {
+				logger.Warnf("servo %d: deadband write (register %d) failed; leaving it as found: %v", id, addr, err)
 				break
 			}
 		}

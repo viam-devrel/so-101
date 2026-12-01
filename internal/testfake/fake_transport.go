@@ -217,6 +217,13 @@ func (ft *FakeTransport) SetRegister(id int, address byte, value []byte) {
 	}
 }
 
+// Register returns the first byte stored at a register (as written over the wire or seeded).
+func (ft *FakeTransport) Register(id int, address byte) []byte {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	return ft.value(id, address, 1)
+}
+
 // CloseCount reports how many times the bus over this fake has been closed, so a teardown
 // test can assert it happened exactly once.
 func (ft *FakeTransport) CloseCount() int {

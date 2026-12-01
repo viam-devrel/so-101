@@ -35,6 +35,7 @@ The following attributes are available for the arm component:
 | `mesh_decimation_ratios` | []float | Optional | Per-mesh simplification ratios, one per arm link in document order (base, shoulder, upper_arm, lower_arm, wrist). Only values strictly inside `(0, 1)` decimate; lower is more aggressive. Used only with `use_urdf`. Defaults to `0.9` for all five. |
 | `manual_mode`      | object   | Optional     | Tuning for hand-guided [manual mode](#manual-mode) (see below). Omit for the built-in defaults. |
 | `disable_servo_gains` | bool  | Optional     | When `true`, leaves the servos' P/D/I registers untouched at init instead of writing the tuned defaults. Set it if you tuned gains externally (e.g. with `pidtune apply`). Default `false`. See [Servo gains](#servo-gains). |
+| `servo_gain_profile` | string | Optional | Gain table written at init: `"tuned"` (default) for tracking accuracy, or `"smooth"` (LeRobot's P16/D32/I0) for visibly smoother motion at the cost of several times the gravity droop and extra lag. Ignored when `disable_servo_gains` is `true`. See [Servo gains](#servo-gains). |
 | `orientation_tolerance_deg` | float | Optional | Half-angle, in degrees, of the cone of acceptable end-effector approach directions around the goal orientation, used by `MoveToPosition`. **Roll about that axis is NOT constrained.** Range `[0, 180]`; `0`/unset means `30`. See [Approach-axis orientation planning](#approach-axis-orientation-planning). |
 | `position_tolerance_mm` | float | Optional | Per-axis positional leeway, in millimetres, of the `MoveToPosition` goal cloud. Default `1.0`. See [Approach-axis orientation planning](#approach-axis-orientation-planning). |
 **If you're building and setting up an arm for the first time, please see the [calibration sensor component](calibration.md#model-devrelso101calibration) for setup instructions.**
@@ -501,14 +502,16 @@ Enforcing acceleration costs some speed, because the servos now ramp instead of 
 
 ### Streaming trajectories (experimental)
 
-`MoveThroughJointPositionsStreamed` (rdk and viam-server ≥ 1.1.0) follows the **producer's** timing: each `TrajectoryPoint` is written as an unbounded goal (`Speed 0 / Acc 0`, one `SetGoals` packet) at `start + Time`, with no position read in the loop. It exists to measure time-scheduled streaming against [waypoint streams](#waypoint-streams); it is not a replacement for them.
+`MoveThroughJointPositionsStreamed` (rdk and viam-server ≥ 1.1.0) follows the **producer's** timing: each `TrajectoryPoint` is written as one `SetGoals` packet at `start + Time`, with no position read in the loop. The first point is unbounded (`Speed 0 / Acc 0`); every later one is [speed-profiled](#speed-profile). It exists to measure time-scheduled streaming against [waypoint streams](#waypoint-streams); it is not a replacement for them.
 
 - `Time` must be `0` for the first point and strictly increasing; a violation fails the call.
-- **5° start gate**: if any joint is more than 5° from the first point, one profiled move gets it there first, then the clock starts. Only the first point is gated; a large jump between later points reaches the servos unbounded.
-- Late points are written, not dropped. `Constraints` and `extra` are ignored. One ack per non-empty batch.
+- **5° start gate**: if any joint is more than 5° from the first point, one profiled move gets it there first, then the clock starts. Only the first point is gated; a large jump between later points reaches the servos ungated (at up to full speed).
+- Late points are written, not dropped. `extra` is ignored. `Constraints.Accelerations` are ignored (the Acc register floors at ~43 °/s² and is shared for accel and decel); `Constraints.Velocities` set the per-joint speed (below). One ack per non-empty batch.
 - After the last point the arm dwells, then waits for the servos to stop, so the call returns once the arm has arrived.
 - The move lock is held for the whole stream; `Stop()` ends it, even while waiting on the producer.
 - rdk's arm client validates each point against the model's joint limits before sending. Those are the calibrated limits the module clamps to, as of the last (re)configure.
+
+<a id="speed-profile"></a>**Speed profile** (fixed, no attributes): each write after the first sets every servo's goal speed so it glides between waypoints instead of jumping to each one and stopping. The speed is `1.3 × |Velocities[i]|` (rad/s converted to °/s) when the point's `Constraints.Velocities` has one finite entry per joint (a non-finite entry falls back for that joint), otherwise `1.3 × |Δq| / Δt`; either is floored at 10 °/s. Acceleration is unlimited (`Acc 0`). The STS3215 goal speed is a cruise cap (trapezoid ending at rest at the goal), so the velocity is used as a magnitude only.
 
 The simulated arm re-targets its interpolator at each point's time. One log line per stream reports gate, late points, settle and wall time.
 
@@ -535,16 +538,22 @@ Passing both `goal_metric_type` and `pose_cloud` in the same `extra` map is an e
 
 The tuned table, against a stock `32/32/0` (gripper `16/32/0`):
 
-| servo id | joint | P | D | I |
-|---|---|---|---|---|
-| 1 | shoulder pan | 32 | 48 | 0 |
-| 2 | shoulder lift | 48 | 64 | 2 |
-| 3 | elbow | 48 | 64 | 4 |
-| 4 | wrist flex | 48 | 64 | 2 |
-| 5 | wrist roll | 48 | 48 | 0 |
-| 6 | gripper | *untested — never written* | | |
+| servo id | joint | P | D | I | deadband (CW/CCW) |
+|---|---|---|---|---|---|
+| 1 | shoulder pan | 32 | 48 | 0 | 3 |
+| 2 | shoulder lift | 48 | 64 | 2 | *as found (stock 1)* |
+| 3 | elbow | 48 | 64 | 4 | *as found (stock 1)* |
+| 4 | wrist flex | 48 | 64 | 2 | *as found (stock 1)* |
+| 5 | wrist roll | 48 | 48 | 0 | 3 |
+| 6 | gripper | *untested — never written* | | | |
 
 Stock `P=32` is too weak for the gravity-loaded joints: at `I=0` they park at a permanent steady-state error scaling as `1/P`, and only integral gain removes it. On joint 2 the error drops ~4×, **0.90° → 0.22°**. The gravity-free joints need no integral term. Nothing exceeds `P=48` — `P=64` oscillated at every `D` tested.
+
+**Deadband on the gravity-free joints.** At the stock deadband of 1, the shoulder pan and wrist roll hunt visibly while holding; gravity preloads the other joints, so they hold still. Deadband 3 stops the hunting at the cost of up to 3 counts (0.26°) of settle error. Like the gains, the deadband is skipped when the servo already holds the value, and `disable_servo_gains` leaves it untouched.
+
+**Gain profiles.** `servo_gain_profile: "smooth"` writes LeRobot's SO-101 follower gains (P16/D32/I0) to every arm servo instead of the tuned table. It keeps deadband 3 on the pan and wrist roll, because soft gains don't stop their hunting. Motion is visibly smoother, but gravity droop is several times larger and the loaded joints lag more.
+
+Use `"smooth"` when the motion matters more than precision, for example teleop, or a policy that corrects from a camera. Anything that converges on a pose (servoing, IK) needs tolerances widened to match the droop. Switching back to `"tuned"` rewrites the table. The integral terms take a few seconds to remove the extra droop.
 
 These are EEPROM writes applied during servo init, so they run on every `Reconfigure`; each register is skipped when the servo already holds the value. Servos outside the arm's own `servo_ids` are never written, and a failed write does not fail arm construction.
 
