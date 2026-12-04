@@ -481,8 +481,9 @@ func (f *fakeServoArm) movePercents() []float64 {
 	return out
 }
 
-// opMgr.New does not order competing waiters, so without the sequence guard the older of two
-// calls waiting for the slot could win it last and overwrite the newer target.
+// With A held and B then C waiting, the older B must never cancel the newer C, overwrite its
+// target, or leave the jaw on A's target. The fake arm refuses a goal write on a cancelled ctx,
+// as a remote arm over gRPC does.
 func TestOlderWaitingCallNeverOverwritesANewerOne(t *testing.T) {
 	fa := newFakeServoArm()
 	g := newTestGripper(t, fa)
@@ -494,21 +495,17 @@ func TestOlderWaitingCallNeverOverwritesANewerOne(t *testing.T) {
 
 	b := make(chan error, 1)
 	go func() { b <- g.SetPercentOpen(context.Background(), 0.2, nil) }()
-	waitFor(t, "B to enter", func() bool { return g.motionSeq.Load() == 2 })
+	waitFor(t, "B to enter", func() bool { return g.motion.Seq() == 2 })
 	c := make(chan error, 1)
 	go func() { c <- g.SetPercentOpen(context.Background(), 0.6, nil) }()
-	waitFor(t, "C to enter", func() bool { return g.motionSeq.Load() == 3 })
+	waitFor(t, "C to enter", func() bool { return g.motion.Seq() == 3 })
 	time.Sleep(10 * time.Millisecond)
-	assert.Equal(t, []float64{95}, fa.movePercents(), "B and C must still be waiting for the slot")
+	assert.NotContains(t, fa.movePercents(), 19.0, "B must not write while A is held")
 
 	release()
 	assert.ErrorIs(t, recvWithin(t, a, time.Second, "A"), context.Canceled)
 	assert.ErrorIs(t, recvWithin(t, b, time.Second, "B"), context.Canceled)
-	cErr := recvWithin(t, c, time.Second, "C")
-	if cErr != nil {
-		t.Log("C was interrupted after writing its goal by the stale B")
-		assert.ErrorIs(t, cErr, context.Canceled)
-	}
+	require.NoError(t, recvWithin(t, c, time.Second, "C"), "the newest call must not be cancelled")
 	assert.NotContains(t, fa.movePercents(), 19.0, "B must write nothing")
 	assert.InDelta(t, 57.0, fa.lastMovePercent(t), 1e-9)
 	assert.False(t, isMoving(t, g))
@@ -532,7 +529,7 @@ func TestConcurrentBurstEndsOnTheLastEnteredCall(t *testing.T) {
 			defer wg.Done()
 			_ = g.SetPercentOpen(context.Background(), target, nil)
 		}()
-		waitFor(t, "the call to enter", func() bool { return g.motionSeq.Load() == uint64(i+2) })
+		waitFor(t, "the call to enter", func() bool { return g.motion.Seq() == uint64(i+2) })
 	}
 	release()
 	wg.Wait()
@@ -551,11 +548,11 @@ func TestStopMakesWaitingCallsStale(t *testing.T) {
 	waitFor(t, "A to hold the slot", func() bool { return fa.count(servocmd.CmdServoWaitStop) == 1 })
 	b := make(chan error, 1)
 	go func() { b <- g.SetPercentOpen(context.Background(), 0.2, nil) }()
-	waitFor(t, "B to enter", func() bool { return g.motionSeq.Load() == 2 })
+	waitFor(t, "B to enter", func() bool { return g.motion.Seq() == 2 })
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- g.Stop(context.Background(), nil) }()
-	waitFor(t, "Stop to enter", func() bool { return g.motionSeq.Load() == 3 })
+	waitFor(t, "Stop to enter", func() bool { return g.motion.Seq() == 3 })
 	release()
 	require.NoError(t, recvWithin(t, stopped, time.Second, "Stop"))
 	assert.ErrorIs(t, recvWithin(t, b, time.Second, "B"), context.Canceled)

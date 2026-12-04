@@ -253,30 +253,27 @@ func TestSimulatedSetPositionMatchesSetPercentOpen(t *testing.T) {
 }
 
 // Holding g.mu keeps call A, which already holds the slot, from setting its target or exiting,
-// so later calls pile up waiting for the slot. opMgr.New does not order those waiters.
+// so later calls pile up waiting for the slot.
 func TestSimulatedOlderWaitingCallNeverOverwritesANewerOne(t *testing.T) {
 	g := newSimGripperWithLogger(t, "", logging.NewTestLogger(t))
 
 	g.mu.Lock()
 	a := make(chan error, 1)
 	go func() { a <- g.SetPercentOpen(context.Background(), 1, nil) }()
-	simWaitFor(t, "A to enter", func() bool { return g.motionSeq.Load() == 1 })
+	simWaitFor(t, "A to enter", func() bool { return g.motion.Seq() == 1 })
 	time.Sleep(10 * time.Millisecond)
 	b := make(chan error, 1)
 	go func() { b <- g.SetPercentOpen(context.Background(), 0.3, nil) }()
-	simWaitFor(t, "B to enter", func() bool { return g.motionSeq.Load() == 2 })
+	simWaitFor(t, "B to enter", func() bool { return g.motion.Seq() == 2 })
 	c := make(chan error, 1)
 	go func() { c <- g.SetPercentOpen(context.Background(), 0.6, nil) }()
-	simWaitFor(t, "C to enter", func() bool { return g.motionSeq.Load() == 3 })
+	simWaitFor(t, "C to enter", func() bool { return g.motion.Seq() == 3 })
 	time.Sleep(10 * time.Millisecond)
 	g.mu.Unlock()
 
 	assert.ErrorIs(t, simRecv(t, a, "A"), context.Canceled)
 	assert.ErrorIs(t, simRecv(t, b, "B"), context.Canceled)
-	if cErr := simRecv(t, c, "C"); cErr != nil {
-		t.Log("C was interrupted after setting its target by the stale B")
-		assert.ErrorIs(t, cErr, context.Canceled)
-	}
+	require.NoError(t, simRecv(t, c, "C"), "the newest call must not be cancelled")
 	simWaitFor(t, "the jaw to settle", func() bool { return !simMoving(t, g) })
 	assert.Equal(t, 60.0, g.target())
 	assert.InDelta(t, 0.6, simPercentOpen(t, g), 1e-9)
@@ -289,7 +286,7 @@ func TestSimulatedConcurrentBurstEndsOnTheLastEnteredCall(t *testing.T) {
 	g.mu.Lock()
 	first := make(chan error, 1)
 	go func() { first <- g.SetPercentOpen(context.Background(), 1, nil) }()
-	simWaitFor(t, "the first call to enter", func() bool { return g.motionSeq.Load() == 1 })
+	simWaitFor(t, "the first call to enter", func() bool { return g.motion.Seq() == 1 })
 	time.Sleep(10 * time.Millisecond)
 
 	var wg sync.WaitGroup
@@ -300,13 +297,13 @@ func TestSimulatedConcurrentBurstEndsOnTheLastEnteredCall(t *testing.T) {
 			defer wg.Done()
 			_ = g.SetPercentOpen(context.Background(), target, nil)
 		}()
-		simWaitFor(t, "the call to enter", func() bool { return g.motionSeq.Load() == uint64(i+2) })
+		simWaitFor(t, "the call to enter", func() bool { return g.motion.Seq() == uint64(i+2) })
 	}
 	g.mu.Unlock()
 	wg.Wait()
 	<-first
-	simWaitFor(t, "the jaw to settle", func() bool { return !simMoving(t, g) })
 	assert.Equal(t, float64(n-1), g.target())
+	assert.False(t, simMoving(t, g))
 }
 
 func TestSimulatedDeprecatedCommandResponsesCarryTheNotice(t *testing.T) {

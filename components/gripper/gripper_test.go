@@ -111,6 +111,9 @@ func newFakeServoArm() *fakeServoArm {
 func (f *fakeServoArm) Name() resource.Name { return f.name }
 
 func (f *fakeServoArm) DoCommand(ctx context.Context, cmd map[string]any) (map[string]any, error) {
+	if cmd["command"] == servocmd.CmdServoMove && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	f.mu.Lock()
 	f.commands = append(f.commands, cmd)
 	waitHook := f.onWaitStop
@@ -265,7 +268,9 @@ func TestGripperStopIsScopedToItsOwnServo(t *testing.T) {
 func TestGripperIsMovingFastPathShortCircuits(t *testing.T) {
 	fa := newFakeServoArm()
 	g := newTestGripper(t, fa)
-	g.inFlight.Add(1)
+	_, finish, err := g.motion.Begin(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(finish)
 
 	moving, err := g.IsMoving(context.Background())
 	require.NoError(t, err)
@@ -317,7 +322,11 @@ func TestGripperIsMovingFallbackReReadsFlagAfterRoundTrip(t *testing.T) {
 	fa := newFakeServoArm()
 	fa.doErr = errors.New("unknown servo command: servo_moving")
 	g := newTestGripper(t, fa)
-	fa.onServoMoving = func() { g.inFlight.Add(1) }
+	fa.onServoMoving = func() {
+		_, finish, err := g.motion.Begin(context.Background())
+		require.NoError(t, err)
+		t.Cleanup(finish)
+	}
 
 	moving, err := g.IsMoving(context.Background())
 	require.NoError(t, err)
