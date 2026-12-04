@@ -298,10 +298,19 @@ func (g *so101Gripper) setPoints() (closed, open float64) {
 
 // warnDeprecated logs, once per gripper, that the position DoCommands are deprecated.
 func (g *so101Gripper) warnDeprecated(key string) {
-	g.deprecationOnce.Do(func() {
-		g.logger.Warnf("DoCommand %q is deprecated and will be removed in a future release; "+
-			"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
-	})
+	g.deprecationOnce.Do(func() { g.logger.Warn(deprecationNotice(key)) })
+}
+
+// deprecationNotice is the text both the log warning and the "deprecated" response key carry.
+func deprecationNotice(key string) string {
+	return fmt.Sprintf("DoCommand %q is deprecated and will be removed in a future release; "+
+		"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
+}
+
+// withDeprecation adds the "deprecated" key to a successful deprecated command's response.
+func withDeprecation(key string, res map[string]interface{}) map[string]interface{} {
+	res["deprecated"] = deprecationNotice(key)
+	return res
 }
 
 // positionPercent reads the servo's current opening as a percentage.
@@ -496,7 +505,7 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		if err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"position": percentPos}, nil
+		return withDeprecation("get", map[string]interface{}{"position": percentPos}), nil
 	}
 
 	if percentPos, ok := cmd["set"].(float64); ok {
@@ -505,7 +514,7 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		if err := g.moveTo(ctx, percentPos, servocmd.WaitArg(cmd)); err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"position": percentPos}, nil
+		return withDeprecation("set", map[string]interface{}{"position": percentPos}), nil
 	}
 
 	switch cmd["command"] {
@@ -517,14 +526,14 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		}
 		closedPosition, openPosition := g.setPoints()
 
-		return map[string]interface{}{
+		return withDeprecation("get_position", map[string]interface{}{
 			// position_radians is now derived from the percentage rather than read as a
 			// radian value, so single-key get/set round-trips (arm-recorder) keep working.
 			"position_radians":    (percentPos/100.0*2.0 - 1.0) * math.Pi,
 			"position_percentage": percentPos,
 			"open_position":       openPosition,
 			"closed_position":     closedPosition,
-		}, nil
+		}), nil
 
 	case "set_position":
 		g.warnDeprecated("set_position")
@@ -538,8 +547,10 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 			}
 			defer done()
 			_, err = g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
-			err = ctxErrOr(ctx, err)
-			return map[string]interface{}{"success": err == nil}, err
+			if err = ctxErrOr(ctx, err); err != nil {
+				return map[string]interface{}{"success": false}, err
+			}
+			return withDeprecation("set_position", map[string]interface{}{"success": true}), nil
 		}
 
 		targetPercent, ok := gripperSetPositionPercent(cmd)
@@ -547,8 +558,10 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 			return nil, fmt.Errorf("set_position command requires 'percentage', 'position_percentage', or 'servo_position' parameter")
 		}
 
-		err := g.moveTo(ctx, targetPercent, servocmd.WaitArg(cmd))
-		return map[string]interface{}{"success": err == nil}, err
+		if err := g.moveTo(ctx, targetPercent, servocmd.WaitArg(cmd)); err != nil {
+			return map[string]interface{}{"success": false}, err
+		}
+		return withDeprecation("set_position", map[string]interface{}{"success": true}), nil
 
 	case "set_torque":
 		enable, ok := cmd["enable"].(bool)

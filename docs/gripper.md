@@ -46,7 +46,7 @@ On a `leader` gripper, `GetPercentOpen` reads the operator's trigger, which is h
 The gripper component provides several custom commands.
 
 > [!NOTE]
-> `get_position`, `set_position` and the `get`/`set` shorthand are deprecated and will be removed in a future release. Use `GetPercentOpen` and `SetPercentOpen` instead. Until then they still work, in native 0-100 percent, and move and read through the same code as the new API; the first use on each gripper logs one warning.
+> `get_position`, `set_position` and the `get`/`set` shorthand are deprecated and will be removed in a future release. Use `GetPercentOpen` and `SetPercentOpen` instead. Until then they still work, in native 0-100 percent, and move and read through the same code as the new API; the first use on each gripper logs one warning, and every successful response carries a `deprecated` field with the same text.
 
 ### Get Gripper Position (deprecated)
 

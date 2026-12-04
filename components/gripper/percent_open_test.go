@@ -2,6 +2,7 @@ package gripper
 
 import (
 	"context"
+	"errors"
 	"math"
 	"runtime"
 	"sync"
@@ -561,4 +562,55 @@ func TestStopMakesWaitingCallsStale(t *testing.T) {
 	assert.ErrorIs(t, recvWithin(t, a, time.Second, "A"), context.Canceled)
 	assert.Equal(t, []float64{95}, fa.movePercents(), "nothing may be written after Stop")
 	assert.False(t, isMoving(t, g))
+}
+
+func TestDeprecatedCommandResponsesCarryTheNotice(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeServoArm()
+	fa.percent = 42.5
+	g := newTestGripper(t, fa)
+
+	for _, tc := range []struct {
+		key  string
+		cmd  map[string]any
+		want []string
+	}{
+		{"get", map[string]any{"get": true}, []string{"position"}},
+		{"set", map[string]any{"set": 30.0, "wait": false}, []string{"position"}},
+		{"get_position", map[string]any{"command": "get_position"},
+			[]string{"position_radians", "position_percentage", "open_position", "closed_position"}},
+		{"set_position", map[string]any{"command": "set_position", "percentage": 30.0}, []string{"success"}},
+		{"set_position", map[string]any{"command": "set_position", "percentage": 30.0, "wait": false}, []string{"success"}},
+		{"set_position", map[string]any{"command": "set_position", "servo_position": 2100.0}, []string{"success"}},
+	} {
+		for call := range 2 {
+			res, err := g.DoCommand(ctx, tc.cmd)
+			require.NoError(t, err)
+			notice, ok := res["deprecated"].(string)
+			require.True(t, ok, "%v call %d: %v", tc.cmd, call, res)
+			assert.Contains(t, notice, `DoCommand "`+tc.key+`"`)
+			assert.Contains(t, notice, "will be removed in a future release")
+			delete(res, "deprecated")
+			assert.ElementsMatch(t, tc.want, keysOf(res), "%v: existing keys unchanged", tc.cmd)
+		}
+	}
+
+	res, err := g.DoCommand(ctx, map[string]any{"command": "calibrate_positions", "open_position": 90.0})
+	require.NoError(t, err)
+	assert.NotContains(t, res, "deprecated")
+
+	fa.mu.Lock()
+	fa.doErr = errors.New("bus down")
+	fa.mu.Unlock()
+	res, err = g.DoCommand(ctx, map[string]any{"command": "set_position", "percentage": 30.0})
+	require.Error(t, err)
+	assert.NotContains(t, res, "deprecated", "not on error returns")
+}
+
+func keysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

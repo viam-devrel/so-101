@@ -336,13 +336,17 @@ func (g *simulatedSO101Gripper) DoCommand(
 		if err := g.moveTo(ctx, clamped, false); err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"target_percentage": clamped}, nil
+		return map[string]interface{}{
+			"target_percentage": clamped,
+			"deprecated":        deprecationNotice("set_position"),
+		}, nil
 	case "get_position":
 		g.warnDeprecated("get_position")
 		current, target := g.position()
 		return map[string]interface{}{
 			"position_percentage": current,
 			"target_percentage":   target,
+			"deprecated":          deprecationNotice("get_position"),
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown command: %v", cmd["command"])
@@ -351,10 +355,13 @@ func (g *simulatedSO101Gripper) DoCommand(
 
 // warnDeprecated logs, once per gripper, that the position DoCommands are deprecated.
 func (g *simulatedSO101Gripper) warnDeprecated(key string) {
-	g.deprecationOnce.Do(func() {
-		g.logger.Warnf("DoCommand %q is deprecated and will be removed in a future release; "+
-			"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
-	})
+	g.deprecationOnce.Do(func() { g.logger.Warn(deprecationNotice(key)) })
+}
+
+// deprecationNotice is the text both the log warning and the "deprecated" response key carry.
+func deprecationNotice(key string) string {
+	return fmt.Sprintf("DoCommand %q is deprecated and will be removed in a future release; "+
+		"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
 }
 
 // Kinematics returns the gripper's static model, whose leaf frame is the TCP between the jaw

@@ -308,3 +308,32 @@ func TestSimulatedConcurrentBurstEndsOnTheLastEnteredCall(t *testing.T) {
 	simWaitFor(t, "the jaw to settle", func() bool { return !simMoving(t, g) })
 	assert.Equal(t, float64(n-1), g.target())
 }
+
+func TestSimulatedDeprecatedCommandResponsesCarryTheNotice(t *testing.T) {
+	g := newSimGripperWithLogger(t, "", logging.NewTestLogger(t))
+	for _, tc := range []struct {
+		key  string
+		cmd  map[string]any
+		want []string
+	}{
+		{"set_position", map[string]any{"command": "set_position", "percentage": 30.0}, []string{"target_percentage"}},
+		{"get_position", map[string]any{"command": "get_position"}, []string{"position_percentage", "target_percentage"}},
+	} {
+		for call := range 2 {
+			res, err := g.DoCommand(context.Background(), tc.cmd)
+			require.NoError(t, err)
+			notice, ok := res["deprecated"].(string)
+			require.True(t, ok, "%v call %d: %v", tc.cmd, call, res)
+			assert.Contains(t, notice, `DoCommand "`+tc.key+`"`)
+			assert.Contains(t, notice, "will be removed in a future release")
+			delete(res, "deprecated")
+			got := make([]string, 0, len(res))
+			for k := range res {
+				got = append(got, k)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		}
+	}
+	_, err := g.DoCommand(context.Background(), map[string]any{"command": "bogus"})
+	require.Error(t, err)
+}
