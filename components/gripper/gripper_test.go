@@ -95,6 +95,10 @@ type fakeServoArm struct {
 	moving         bool           // returned by servo_moving, unless movingResponse is set
 	movingResponse map[string]any // overrides the servo_moving response entirely, for shape tests
 	onServoMoving  func()         // called on a servo_moving command, before it is answered
+
+	// onWaitStop, when set, answers servo_wait_stop outside f.mu so it can block like the
+	// controller's WaitForServosToStop, which returns ctx.Err() when cancelled.
+	onWaitStop func(ctx context.Context) error
 }
 
 func newFakeServoArm() *fakeServoArm {
@@ -106,10 +110,20 @@ func newFakeServoArm() *fakeServoArm {
 
 func (f *fakeServoArm) Name() resource.Name { return f.name }
 
-func (f *fakeServoArm) DoCommand(_ context.Context, cmd map[string]any) (map[string]any, error) {
+func (f *fakeServoArm) DoCommand(ctx context.Context, cmd map[string]any) (map[string]any, error) {
+	f.mu.Lock()
+	f.commands = append(f.commands, cmd)
+	waitHook := f.onWaitStop
+	f.mu.Unlock()
+	if cmd["command"] == servocmd.CmdServoWaitStop && waitHook != nil {
+		if err := waitHook(ctx); err != nil {
+			return nil, err
+		}
+		return map[string]any{}, nil
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.commands = append(f.commands, cmd)
 
 	if cmd["command"] == servocmd.CmdServoCapabilities {
 		return map[string]any{"servo_commands": true, "servo_ids": f.capabilities}, nil
@@ -251,7 +265,7 @@ func TestGripperStopIsScopedToItsOwnServo(t *testing.T) {
 func TestGripperIsMovingFastPathShortCircuits(t *testing.T) {
 	fa := newFakeServoArm()
 	g := newTestGripper(t, fa)
-	g.isMoving.Store(true)
+	g.inFlight.Add(1)
 
 	moving, err := g.IsMoving(context.Background())
 	require.NoError(t, err)
@@ -303,7 +317,7 @@ func TestGripperIsMovingFallbackReReadsFlagAfterRoundTrip(t *testing.T) {
 	fa := newFakeServoArm()
 	fa.doErr = errors.New("unknown servo command: servo_moving")
 	g := newTestGripper(t, fa)
-	fa.onServoMoving = func() { g.isMoving.Store(true) }
+	fa.onServoMoving = func() { g.inFlight.Add(1) }
 
 	moving, err := g.IsMoving(context.Background())
 	require.NoError(t, err)

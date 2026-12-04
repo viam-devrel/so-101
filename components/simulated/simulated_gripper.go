@@ -11,6 +11,7 @@ import (
 
 	"go.viam.com/rdk/components/gripper"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/operation"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
@@ -26,6 +27,9 @@ const (
 	gripperTravelPctPerSec = 200.0
 	// gripperUpdateInterval is how often the background goroutine advances the jaw.
 	gripperUpdateInterval = 10 * time.Millisecond
+	// simGripperClosedPct and simGripperOpenPct are where Grab and Open drive the jaw.
+	simGripperClosedPct = 0.0
+	simGripperOpenPct   = 100.0
 )
 
 func init() {
@@ -72,6 +76,11 @@ type simulatedSO101Gripper struct {
 	gripperType string
 	meshDetail  string
 	model       referenceframe.Model
+	logger      logging.Logger
+
+	opMgr           *operation.SingleOperationManager
+	inFlight        atomic.Int32
+	deprecationOnce sync.Once
 
 	// lifetime management
 	closed     atomic.Bool
@@ -80,10 +89,11 @@ type simulatedSO101Gripper struct {
 	workers    sync.WaitGroup
 
 	// mu guards the fields below. currentPct/targetPct are 0 (closed) to 100 (open).
-	mu          sync.Mutex
-	currentPct  float64
-	targetPct   float64
-	lastUpdated time.Time
+	mu              sync.Mutex
+	currentPct      float64
+	targetPct       float64
+	lastUpdated     time.Time
+	travelPctPerSec float64
 }
 
 func newSimulatedSO101Gripper(
@@ -115,9 +125,13 @@ func newSimulatedSO101Gripper(
 		gripperType: gripperType,
 		meshDetail:  meshDetail,
 		model:       model,
+		logger:      logger,
+		opMgr:       operation.NewSingleOperationManager(),
 		cancelCtx:   cancelCtx,
 		cancelFunc:  cancelFunc,
 		lastUpdated: time.Now(),
+
+		travelPctPerSec: gripperTravelPctPerSec,
 	}
 	g.startMotionSimulation()
 	return g, nil
@@ -152,7 +166,7 @@ func (g *simulatedSO101Gripper) updateForTime(now time.Time) {
 		return
 	}
 
-	step := gripperTravelPctPerSec * elapsed
+	step := g.travelPctPerSec * elapsed
 	if math.Abs(g.targetPct-g.currentPct) <= step {
 		g.currentPct = g.targetPct
 	} else if g.targetPct > g.currentPct {
@@ -162,9 +176,12 @@ func (g *simulatedSO101Gripper) updateForTime(now time.Time) {
 	}
 }
 
-// moveTo sets the target opening and blocks until the jaw reaches it, the arm is closed,
-// or the context is canceled.
+// moveTo sets the target opening and blocks until the jaw reaches it, the gripper is closed,
+// or the context is canceled. A newer motion call or Stop cancels it.
 func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64) error {
+	ctx, done := g.beginMotion(ctx)
+	defer done()
+
 	g.mu.Lock()
 	g.targetPct = pct
 	g.mu.Unlock()
@@ -187,31 +204,68 @@ func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64) error {
 	}
 }
 
+// beginMotion registers a motion call and supersedes any running one. The count goes up
+// before opMgr.New so IsMoving has no false gap while one call hands over to the next.
+func (g *simulatedSO101Gripper) beginMotion(ctx context.Context) (context.Context, func()) {
+	g.inFlight.Add(1)
+	ctx, done := g.opMgr.New(ctx)
+	return ctx, func() {
+		done()
+		g.inFlight.Add(-1)
+	}
+}
+
 func (g *simulatedSO101Gripper) Name() resource.Name {
 	return g.name
 }
 
 // Open opens the simulated gripper, interpolating over time.
 func (g *simulatedSO101Gripper) Open(ctx context.Context, extra map[string]interface{}) error {
-	return g.moveTo(ctx, 100)
+	return g.moveTo(ctx, simGripperOpenPct)
 }
 
 // Grab closes the simulated gripper, interpolating over time. It always reports false: a
 // simulated gripper never actually grasps an object.
 func (g *simulatedSO101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (bool, error) {
-	return false, g.moveTo(ctx, 0)
+	return false, g.moveTo(ctx, simGripperClosedPct)
 }
 
-// Stop halts the jaw where it currently is.
+// SetPercentOpen moves the jaw to percentOpen of the way from the Grab position (0.0) to the
+// Open position (1.0), blocking like Open.
+func (g *simulatedSO101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	if math.IsNaN(percentOpen) || percentOpen < 0 || percentOpen > 1 {
+		return fmt.Errorf("percent_open must be between 0.0 and 1.0, got %v", percentOpen)
+	}
+	return g.moveTo(ctx, simGripperClosedPct+percentOpen*(simGripperOpenPct-simGripperClosedPct))
+}
+
+// PercentOpen reports the jaw's current opening on the SetPercentOpen scale.
+func (g *simulatedSO101Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := (g.currentPct - simGripperClosedPct) / (simGripperOpenPct - simGripperClosedPct)
+	return math.Max(0, math.Min(1, p)), nil
+}
+
+// Properties reports that the simulated gripper supports SetPercentOpen and PercentOpen.
+func (g *simulatedSO101Gripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: true}, nil
+}
+
+// Stop cancels any in-flight move and halts the jaw where it currently is.
 func (g *simulatedSO101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
+	g.opMgr.CancelRunning(ctx)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.targetPct = g.currentPct
 	return nil
 }
 
-// IsMoving reports whether the jaw is mid-travel.
+// IsMoving reports whether a motion call is in flight or the jaw is mid-travel.
 func (g *simulatedSO101Gripper) IsMoving(ctx context.Context) (bool, error) {
+	if g.inFlight.Load() > 0 {
+		return true, nil
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.currentPct != g.targetPct, nil
@@ -247,16 +301,20 @@ func (g *simulatedSO101Gripper) DoCommand(
 ) (map[string]interface{}, error) {
 	switch cmd["command"] {
 	case "set_position":
+		g.warnDeprecated("set_position")
 		pct, ok := cmd["percentage"].(float64)
 		if !ok {
 			return nil, fmt.Errorf("set_position requires a numeric 'percentage'")
 		}
 		clamped := math.Max(0, math.Min(100, pct))
+		_, done := g.beginMotion(ctx)
+		defer done()
 		g.mu.Lock()
 		g.targetPct = clamped
 		g.mu.Unlock()
 		return map[string]interface{}{"target_percentage": clamped}, nil
 	case "get_position":
+		g.warnDeprecated("get_position")
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		return map[string]interface{}{
@@ -266,6 +324,14 @@ func (g *simulatedSO101Gripper) DoCommand(
 	default:
 		return nil, fmt.Errorf("unknown command: %v", cmd["command"])
 	}
+}
+
+// warnDeprecated logs, once per gripper, that the position DoCommands are deprecated.
+func (g *simulatedSO101Gripper) warnDeprecated(key string) {
+	g.deprecationOnce.Do(func() {
+		g.logger.Warnf("gripper DoCommand %q is deprecated, as are \"set_position\" and "+
+			"\"get_position\"; use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
+	})
 }
 
 // Kinematics returns the gripper's static model, whose leaf frame is the TCP between the jaw
