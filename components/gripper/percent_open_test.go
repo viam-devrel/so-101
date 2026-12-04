@@ -369,6 +369,7 @@ func TestPositionDoCommandsWarnOncePerGripper(t *testing.T) {
 		{"command": "get_position"},
 		{"command": "set_position", "percentage": 10.0},
 		{"set": 20.0},
+		{"get": true},
 		{"command": "get_position"},
 	} {
 		_, err := g.DoCommand(ctx, cmd)
@@ -376,6 +377,74 @@ func TestPositionDoCommandsWarnOncePerGripper(t *testing.T) {
 	}
 	warnings := logs.FilterMessageSnippet("deprecated").All()
 	require.Len(t, warnings, 1)
+	assert.Equal(t, zapcore.WarnLevel, warnings[0].Level)
+	assert.Contains(t, warnings[0].Message, `DoCommand "get_position"`)
+	assert.Contains(t, warnings[0].Message, "will be removed")
 	assert.Contains(t, warnings[0].Message, "SetPercentOpen")
 	assert.Contains(t, warnings[0].Message, "GetPercentOpen")
+
+	other, otherLogs := logging.NewObservedTestLogger(t)
+	g2 := newConfiguredTestGripper(t, newFakeServoArm(), "", other)
+	_, err := g2.DoCommand(ctx, map[string]any{"get": true})
+	require.NoError(t, err)
+	assert.Len(t, otherLogs.FilterMessageSnippet("will be removed").All(), 1, "the warning is per gripper")
+}
+
+// The deprecated write commands, given the native value SetPercentOpen(p) maps to, must
+// produce the identical servo traffic: same goal write, same settle wait.
+func TestDeprecatedSetCommandsMatchSetPercentOpen(t *testing.T) {
+	ctx := context.Background()
+	for _, p := range []float64{0, 0.5, 1} {
+		ref := newFakeServoArm()
+		require.NoError(t, newTestGripper(t, ref).SetPercentOpen(ctx, p, nil))
+		native := ref.lastMovePercent(t)
+		assert.InDelta(t, 95*p, native, 1e-9)
+
+		for _, cmd := range []map[string]any{
+			{"set": native},
+			{"command": "set_position", "percentage": native},
+			{"command": "set_position", "position_percentage": native},
+		} {
+			fa := newFakeServoArm()
+			_, err := newTestGripper(t, fa).DoCommand(ctx, cmd)
+			require.NoError(t, err)
+			assert.Equal(t, ref.issued(), fa.issued(), "p=%v %v", p, cmd)
+			assert.Equal(t, ref.lastCommand(servocmd.CmdServoMove), fa.lastCommand(servocmd.CmdServoMove), "p=%v %v", p, cmd)
+			assert.Equal(t, ref.lastCommand(servocmd.CmdServoWaitStop), fa.lastCommand(servocmd.CmdServoWaitStop), "p=%v %v", p, cmd)
+		}
+	}
+}
+
+// Native values past the Open set point keep their existing meaning rather than being folded
+// into the percent-open span.
+func TestDeprecatedSetCommandsKeepTheirNativeRange(t *testing.T) {
+	fa := newFakeServoArm()
+	g := newTestGripper(t, fa)
+	res, err := g.DoCommand(context.Background(), map[string]any{"set": 100.0, "wait": false})
+	require.NoError(t, err)
+	assert.Equal(t, 100.0, res["position"])
+	assert.Equal(t, 100.0, fa.lastMovePercent(t))
+	assert.Equal(t, []string{servocmd.CmdServoMove}, fa.issued(), "wait: false still skips the settle wait")
+}
+
+func TestDeprecatedGetCommandsAgreeWithPercentOpen(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeServoArm()
+	g := newTestGripper(t, fa)
+
+	require.NoError(t, g.SetPercentOpen(ctx, 0.6, nil))
+	fa.mu.Lock()
+	fa.percent = fa.commands[len(fa.commands)-2]["percent"].(float64)
+	fa.mu.Unlock()
+
+	p, err := g.PercentOpen(ctx, nil)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.6, p, 1e-9)
+
+	res, err := g.DoCommand(ctx, map[string]any{"command": "get_position"})
+	require.NoError(t, err)
+	assert.InDelta(t, p*95, res["position_percentage"], 1e-9)
+	res, err = g.DoCommand(ctx, map[string]any{"get": true})
+	require.NoError(t, err)
+	assert.InDelta(t, p*95, res["position"], 1e-9)
 }

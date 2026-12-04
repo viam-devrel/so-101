@@ -46,7 +46,7 @@ On a `leader` gripper, `GetPercentOpen` reads the operator's trigger, which is h
 The gripper component provides several custom commands.
 
 > [!NOTE]
-> `get_position`, `set_position` and the `set` shorthand are deprecated in favor of `GetPercentOpen` and `SetPercentOpen`. They still work; the first use on each gripper logs one warning.
+> `get_position`, `set_position` and the `get`/`set` shorthand are deprecated and will be removed in a future release. Use `GetPercentOpen` and `SetPercentOpen` instead. Until then they still work, in native 0-100 percent, and move and read through the same code as the new API; the first use on each gripper logs one warning.
 
 ### Get Gripper Position (deprecated)
 
@@ -126,10 +126,10 @@ The arm takes the same flag, but in the `extra` argument of `MoveToJointPosition
 `DoCommand` has an `extra` parameter — the arm's included — so on the gripper's high-rate
 write path the command map is the only place to put it.
 
-### Get and Set shorthand (`set` deprecated)
+### Get and Set shorthand (deprecated)
 
-A two-key shorthand covers the common read/write pair. `set` is deprecated in favor of
-`SetPercentOpen`; `get` is unchanged:
+A two-key shorthand covers the common read/write pair. Both keys are deprecated in favor of
+`GetPercentOpen` and `SetPercentOpen`:
 
 ```json
 { "get": true }

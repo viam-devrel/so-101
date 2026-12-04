@@ -250,6 +250,14 @@ func (g *so101Gripper) moveToPercent(ctx context.Context, percent float64, wait 
 	return ctxErrOr(ctx, err)
 }
 
+// moveTo supersedes any running motion call and moves the jaw to percent of its calibrated
+// range. SetPercentOpen and the position DoCommands all move through it.
+func (g *so101Gripper) moveTo(ctx context.Context, percent float64, wait bool) error {
+	ctx, done := g.beginMotion(ctx)
+	defer done()
+	return g.moveToPercent(ctx, percent, wait)
+}
+
 // beginMotion registers a motion call and supersedes any running one. The count goes up
 // before opMgr.New so IsMoving has no false gap while one call hands over to the next.
 func (g *so101Gripper) beginMotion(ctx context.Context) (context.Context, func()) {
@@ -279,8 +287,8 @@ func (g *so101Gripper) setPoints() (closed, open float64) {
 // warnDeprecated logs, once per gripper, that the position DoCommands are deprecated.
 func (g *so101Gripper) warnDeprecated(key string) {
 	g.deprecationOnce.Do(func() {
-		g.logger.Warnf("gripper DoCommand %q is deprecated, as are \"set\", \"set_position\" and "+
-			"\"get_position\"; use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
+		g.logger.Warnf("DoCommand %q is deprecated and will be removed in a future release; "+
+			"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
 	})
 }
 
@@ -357,11 +365,8 @@ func (g *so101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, 
 	if err := validatePercentOpen(percentOpen); err != nil {
 		return err
 	}
-	ctx, done := g.beginMotion(ctx)
-	defer done()
-
 	closedPosition, openPosition := g.setPoints()
-	if err := g.moveToPercent(ctx, closedPosition+percentOpen*(openPosition-closedPosition), true); err != nil {
+	if err := g.moveTo(ctx, closedPosition+percentOpen*(openPosition-closedPosition), true); err != nil {
 		return fmt.Errorf("failed to set gripper opening: %w", err)
 	}
 	return nil
@@ -460,8 +465,14 @@ func gripperSetPositionPercent(cmd map[string]interface{}) (float64, bool) {
 	return 0, false
 }
 
+// DoCommand handles the gripper's custom commands.
+//
+// The "set", "get", "set_position" and "get_position" commands are deprecated and will be
+// removed in a future release; use SetPercentOpen and PercentOpen instead. They move and read
+// through the same code as those methods, in native 0-100 percent.
 func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	if cmd["get"] == true {
+		g.warnDeprecated("get")
 		percentPos, err := g.positionPercent(ctx)
 		if err != nil {
 			return nil, err
@@ -472,11 +483,7 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 	if percentPos, ok := cmd["set"].(float64); ok {
 		g.warnDeprecated("set")
 		percentPos = servocmd.ClampPercent(percentPos)
-
-		ctx, done := g.beginMotion(ctx)
-		defer done()
-
-		if err := g.moveToPercent(ctx, percentPos, servocmd.WaitArg(cmd)); err != nil {
+		if err := g.moveTo(ctx, percentPos, servocmd.WaitArg(cmd)); err != nil {
 			return nil, err
 		}
 		return map[string]interface{}{"position": percentPos}, nil
@@ -502,12 +509,12 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 
 	case "set_position":
 		g.warnDeprecated("set_position")
-		ctx, done := g.beginMotion(ctx)
-		defer done()
 
 		// The raw servo_position form goes to the arm as raw ticks; the arm owns the
 		// calibration needed to interpret them, so the gripper no longer converts.
 		if servoPos, ok := servocmd.FloatArg(cmd, "servo_position"); ok {
+			ctx, done := g.beginMotion(ctx)
+			defer done()
 			_, err := g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
 			err = ctxErrOr(ctx, err)
 			return map[string]interface{}{"success": err == nil}, err
@@ -518,7 +525,7 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 			return nil, fmt.Errorf("set_position command requires 'percentage', 'position_percentage', or 'servo_position' parameter")
 		}
 
-		err := g.moveToPercent(ctx, targetPercent, servocmd.WaitArg(cmd))
+		err := g.moveTo(ctx, targetPercent, servocmd.WaitArg(cmd))
 		return map[string]interface{}{"success": err == nil}, err
 
 	case "set_torque":

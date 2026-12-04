@@ -84,7 +84,7 @@ The simulated gripper reports the same TCP reference frame as the hardware gripp
 
 ### DoCommand
 
-`set_position` and `get_position` are deprecated in favor of `SetPercentOpen` and `GetPercentOpen`. They still work; the first use on each gripper logs one warning.
+`set_position` and `get_position` are deprecated and will be removed in a future release. Use `SetPercentOpen` and `GetPercentOpen` instead. Until then they still work and move and read through the same code as the new API; the first use on each gripper logs one warning.
 
 #### Set Position
 

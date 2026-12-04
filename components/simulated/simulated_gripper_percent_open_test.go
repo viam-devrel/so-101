@@ -224,5 +224,29 @@ func TestSimulatedPositionDoCommandsWarnOnce(t *testing.T) {
 		_, err := g.DoCommand(context.Background(), cmd)
 		require.NoError(t, err)
 	}
-	require.Len(t, logs.FilterMessageSnippet("deprecated").All(), 1)
+	warnings := logs.FilterMessageSnippet("deprecated").All()
+	require.Len(t, warnings, 1)
+	assert.Equal(t, zapcore.WarnLevel, warnings[0].Level)
+	assert.Contains(t, warnings[0].Message, `DoCommand "get_position"`)
+	assert.Contains(t, warnings[0].Message, "will be removed")
+}
+
+func TestSimulatedSetPositionMatchesSetPercentOpen(t *testing.T) {
+	ctx := context.Background()
+	for _, p := range []float64{0, 0.5, 1} {
+		ref := newSimGripperWithLogger(t, "", logging.NewTestLogger(t))
+		require.NoError(t, ref.SetPercentOpen(ctx, p, nil))
+
+		g := newSimGripperWithLogger(t, "", logging.NewTestLogger(t))
+		res, err := g.DoCommand(ctx, map[string]any{"command": "set_position", "percentage": ref.target()})
+		require.NoError(t, err)
+		assert.Equal(t, ref.target(), g.target(), "p=%v", p)
+		assert.Equal(t, ref.target(), res["target_percentage"])
+		simWaitFor(t, "the jaw to settle", func() bool { return !simMoving(t, g) })
+
+		res, err = g.DoCommand(ctx, map[string]any{"command": "get_position"})
+		require.NoError(t, err)
+		assert.InDelta(t, simPercentOpen(t, g)*100, res["position_percentage"], 1e-9)
+		assert.InDelta(t, p, simPercentOpen(t, g), 1e-9)
+	}
 }

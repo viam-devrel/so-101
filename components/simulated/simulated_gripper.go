@@ -176,15 +176,18 @@ func (g *simulatedSO101Gripper) updateForTime(now time.Time) {
 	}
 }
 
-// moveTo sets the target opening and blocks until the jaw reaches it, the gripper is closed,
-// or the context is canceled. A newer motion call or Stop cancels it.
-func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64) error {
+// moveTo sets the target opening and, when wait is true, blocks until the jaw reaches it, the
+// gripper is closed, or the context is canceled. A newer motion call or Stop cancels it.
+func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64, wait bool) error {
 	ctx, done := g.beginMotion(ctx)
 	defer done()
 
 	g.mu.Lock()
 	g.targetPct = pct
 	g.mu.Unlock()
+	if !wait {
+		return nil
+	}
 
 	for {
 		select {
@@ -221,13 +224,13 @@ func (g *simulatedSO101Gripper) Name() resource.Name {
 
 // Open opens the simulated gripper, interpolating over time.
 func (g *simulatedSO101Gripper) Open(ctx context.Context, extra map[string]interface{}) error {
-	return g.moveTo(ctx, simGripperOpenPct)
+	return g.moveTo(ctx, simGripperOpenPct, true)
 }
 
 // Grab closes the simulated gripper, interpolating over time. It always reports false: a
 // simulated gripper never actually grasps an object.
 func (g *simulatedSO101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (bool, error) {
-	return false, g.moveTo(ctx, simGripperClosedPct)
+	return false, g.moveTo(ctx, simGripperClosedPct, true)
 }
 
 // SetPercentOpen moves the jaw to percentOpen of the way from the Grab position (0.0) to the
@@ -236,15 +239,21 @@ func (g *simulatedSO101Gripper) SetPercentOpen(ctx context.Context, percentOpen 
 	if math.IsNaN(percentOpen) || percentOpen < 0 || percentOpen > 1 {
 		return fmt.Errorf("percent_open must be between 0.0 and 1.0, got %v", percentOpen)
 	}
-	return g.moveTo(ctx, simGripperClosedPct+percentOpen*(simGripperOpenPct-simGripperClosedPct))
+	return g.moveTo(ctx, simGripperClosedPct+percentOpen*(simGripperOpenPct-simGripperClosedPct), true)
 }
 
 // PercentOpen reports the jaw's current opening on the SetPercentOpen scale.
 func (g *simulatedSO101Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	current, _ := g.position()
+	p := (current - simGripperClosedPct) / (simGripperOpenPct - simGripperClosedPct)
+	return math.Max(0, math.Min(1, p)), nil
+}
+
+// position returns the jaw's current and target openings, 0 (closed) to 100 (open).
+func (g *simulatedSO101Gripper) position() (current, target float64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	p := (g.currentPct - simGripperClosedPct) / (simGripperOpenPct - simGripperClosedPct)
-	return math.Max(0, math.Min(1, p)), nil
+	return g.currentPct, g.targetPct
 }
 
 // Properties reports that the simulated gripper supports SetPercentOpen and PercentOpen.
@@ -296,6 +305,10 @@ func (g *simulatedSO101Gripper) Status(ctx context.Context) (map[string]interfac
 }
 
 // DoCommand supports set_position (0-100%, interpolated) and get_position.
+//
+// The "set_position" and "get_position" commands are deprecated and will be removed in a future
+// release; use SetPercentOpen and PercentOpen instead. They move and read through the same code
+// as those methods, in native 0-100 percent.
 func (g *simulatedSO101Gripper) DoCommand(
 	ctx context.Context, cmd map[string]interface{},
 ) (map[string]interface{}, error) {
@@ -307,19 +320,16 @@ func (g *simulatedSO101Gripper) DoCommand(
 			return nil, fmt.Errorf("set_position requires a numeric 'percentage'")
 		}
 		clamped := math.Max(0, math.Min(100, pct))
-		_, done := g.beginMotion(ctx)
-		defer done()
-		g.mu.Lock()
-		g.targetPct = clamped
-		g.mu.Unlock()
+		if err := g.moveTo(ctx, clamped, false); err != nil {
+			return nil, err
+		}
 		return map[string]interface{}{"target_percentage": clamped}, nil
 	case "get_position":
 		g.warnDeprecated("get_position")
-		g.mu.Lock()
-		defer g.mu.Unlock()
+		current, target := g.position()
 		return map[string]interface{}{
-			"position_percentage": g.currentPct,
-			"target_percentage":   g.targetPct,
+			"position_percentage": current,
+			"target_percentage":   target,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown command: %v", cmd["command"])
@@ -329,8 +339,8 @@ func (g *simulatedSO101Gripper) DoCommand(
 // warnDeprecated logs, once per gripper, that the position DoCommands are deprecated.
 func (g *simulatedSO101Gripper) warnDeprecated(key string) {
 	g.deprecationOnce.Do(func() {
-		g.logger.Warnf("gripper DoCommand %q is deprecated, as are \"set_position\" and "+
-			"\"get_position\"; use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
+		g.logger.Warnf("DoCommand %q is deprecated and will be removed in a future release; "+
+			"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
 	})
 }
 
