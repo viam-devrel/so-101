@@ -406,9 +406,7 @@ func validatePercentOpen(percentOpen float64) error {
 // implementation called a controller Stop that zeroed velocity on every servo on the shared
 // bus, so stopping the gripper also killed any in-flight arm motion.
 func (g *so101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
-	if err := g.motion.Stop(ctx); err != nil {
-		return err
-	}
+	g.motion.Stop(ctx)
 	_, err := g.servoDo(ctx, servocmd.CmdServoStop, nil)
 	return err
 }
@@ -617,10 +615,10 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 	}
 }
 
-// Close releases nothing: the gripper owns no serial connection. The arm it depends on
-// owns the bus and is torn down on its own schedule.
+// Close cancels any in-flight motion call. It releases nothing else: the gripper owns no
+// serial connection. The arm it depends on owns the bus and is torn down on its own schedule.
 func (g *so101Gripper) Close(ctx context.Context) error {
-	return nil
+	return g.motion.Close(ctx)
 }
 
 func (g *so101Gripper) CurrentInputs(ctx context.Context) ([]referenceframe.Input, error) {

@@ -253,9 +253,7 @@ func (g *simulatedSO101Gripper) Properties(ctx context.Context, extra map[string
 
 // Stop cancels any in-flight move and halts the jaw where it currently is.
 func (g *simulatedSO101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
-	if err := g.motion.Stop(ctx); err != nil {
-		return err
-	}
+	g.motion.Stop(ctx)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.targetPct = g.currentPct
@@ -361,7 +359,8 @@ func (g *simulatedSO101Gripper) Close(ctx context.Context) error {
 	if g.closed.Swap(true) {
 		return nil
 	}
+	err := g.motion.Close(ctx)
 	g.cancelFunc()
 	g.workers.Wait()
-	return nil
+	return err
 }

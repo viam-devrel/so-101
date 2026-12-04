@@ -18,6 +18,7 @@ type Slot struct {
 	seq      atomic.Uint64
 	mu       sync.Mutex
 	cur      *move
+	helpers  sync.WaitGroup
 }
 
 type move struct {
@@ -50,15 +51,21 @@ func (s *Slot) Begin(ctx context.Context) (context.Context, func(), error) {
 			s.cur = nil
 		}
 		s.mu.Unlock()
-		close(m.done)
 		s.inFlight.Add(-1)
+		close(m.done)
 	}
 	if prev != nil {
 		prev.cancel()
 		select {
 		case <-prev.done:
 		case <-ctx.Done():
-			finish()
+			// prev may not have written its goal yet, so hold the slot until it exits.
+			s.helpers.Add(1)
+			go func() {
+				defer s.helpers.Done()
+				<-prev.done
+				finish()
+			}()
 			return nil, nil, ctx.Err()
 		}
 	}
@@ -66,22 +73,31 @@ func (s *Slot) Begin(ctx context.Context) (context.Context, func(), error) {
 }
 
 // Stop makes every call that has not started yet stale, cancels the current call and waits
-// for it to exit.
-func (s *Slot) Stop(ctx context.Context) error {
+// for it to exit or for ctx to end, so the caller can still halt the hardware either way.
+func (s *Slot) Stop(ctx context.Context) {
 	s.seq.Add(1)
 	s.mu.Lock()
 	m := s.cur
 	s.mu.Unlock()
 	if m == nil {
-		return nil
+		return
 	}
 	m.cancel()
 	select {
 	case <-m.done:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
 	}
+}
+
+// Close stops the slot and, unless ctx ends first, waits for every call and helper goroutine
+// it started to exit.
+func (s *Slot) Close(ctx context.Context) error {
+	s.Stop(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.helpers.Wait()
+	return nil
 }
 
 // InFlight reports whether any motion call has begun and not yet finished, including one
