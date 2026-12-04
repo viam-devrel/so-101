@@ -62,6 +62,8 @@ The simulated gripper emulates the SO-101 gripper entirely in software, with **n
 
 `Open` opens the gripper and `Grab` closes it, interpolating the jaw open/closed over time so it animates in the 3D viewer (like the simulated arm). Both block until the motion finishes, and `IsMoving` reports `true` while the jaw is travelling. A simulated gripper never grasps an object, so `Grab` always reports `false`.
 
+It also supports `SetPercentOpen`, `GetPercentOpen` and `GetProperties`, on the same scale as the [hardware gripper](gripper.md#gripper-api-percent-open): `0.0` is where `Grab` drives (0%) and `1.0` is where `Open` drives (100%). `SetPercentOpen` blocks like `Open`, and a new motion call cancels one still in flight. `Stop` cancels it and halts the jaw where it is.
+
 ### Configuration
 
 ```json
@@ -81,6 +83,8 @@ The simulated gripper reports the same TCP reference frame as the hardware gripp
 [Reference frame (TCP)](gripper.md#reference-frame-tcp).
 
 ### DoCommand
+
+`set_position` and `get_position` are deprecated and will be removed in a future release. Use `SetPercentOpen` and `GetPercentOpen` instead. Until then they still work and move and read through the same code as the new API; the first use on each gripper logs one warning, and every response carries a `deprecated` field with the same text.
 
 #### Set Position
 

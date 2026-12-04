@@ -23,7 +23,7 @@ This module ships seven models, split into focused per-model docs:
 
 - [`devrel:so101:arm`](docs/arm.md) — the hardware arm component
 - [`devrel:so101:simulated`](docs/simulated.md) — hardware-free simulated arm
-- [`devrel:so101:gripper`](docs/gripper.md) — the hardware gripper component
+- [`devrel:so101:gripper`](docs/gripper.md) — the hardware gripper component, with `SetPercentOpen` / `GetPercentOpen` support
 - [`devrel:so101:simulated-gripper`](docs/simulated.md) — hardware-free simulated gripper
 - [`devrel:so101:calibration`](docs/calibration.md) — the calibration sensor workflow
 - [`devrel:so101:discovery`](docs/discovery.md) — the auto-discovery service

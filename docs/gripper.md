@@ -29,11 +29,26 @@ Where `arm-1` is the name of your `devrel:so101:arm` component. Configure the ar
 | `gripper_type` | string | Optional     | Which gripper meshes `Geometries()` serves for the 3D viewer: `follower` (moving jaw, default) or `leader` (thumb-loop handle + trigger). The moving part articulates with the live gripper opening.                                                  |
 | `mesh_detail`  | string | Optional     | Gripper mesh resolution: `low` (decimated, the default) or `high` (full resolution). `Geometries()` is also the motion-planning collision geometry, so `low` keeps planning fast; `high` is mainly for visual comparison.                             |
 
+## Gripper API: percent open
+
+The gripper supports the gripper API's `SetPercentOpen`, `GetPercentOpen` and `GetProperties` (which reports `percent_open_supported: true`). This needs a viam-server and SDK new enough to have these methods.
+
+- `0.0` is exactly where `Grab()` drives the jaw and `1.0` is exactly where `Open()` drives it. With the defaults that is 0% and 95% of the calibrated jaw range, so `SetPercentOpen(0.5)` commands 47.5%. If you move the set points with [`calibrate_positions`](#calibrate-positions), the scale follows them.
+- `GetPercentOpen` reads the servo and maps its position back onto the same scale, clamped to `[0, 1]`. A jaw opened past the `Open()` set point reads `1.0`.
+- `SetPercentOpen` blocks like `Open()`: it returns when the jaw stops moving, including when it stalls on an object, or after the same 2 second settle timeout. Values outside `[0, 1]` (or NaN) return an error.
+- A new `SetPercentOpen`, `Open`, `Grab`, `set_position` or `set` cancels a move that is still waiting, so the latest command wins. The superseded call returns a context-cancelled error and does not stop the servo. Cancelling the caller's context does the same. `Stop` cancels the waiting call and halts the servo.
+- `IsMoving` is `true` while any of these calls is in flight, and otherwise reports the servo's own `Moving` register.
+
+On a `leader` gripper, `GetPercentOpen` reads the operator's trigger, which is how a teleop service reads the hand's opening. `SetPercentOpen` does what `Open()` and `Grab()` do there: it writes the goal and leaves torque off, so the trigger does not move.
+
 ## DoCommand
 
-The gripper component provides several custom commands:
+The gripper component provides several custom commands.
 
-### Get Gripper Position
+> [!NOTE]
+> `get_position`, `set_position` and the `get`/`set` shorthand are deprecated and will be removed in a future release. Use `GetPercentOpen` and `SetPercentOpen` instead. Until then they still work, in native 0-100 percent, and move and read through the same code as the new API; the first use on each gripper logs one warning, and every successful response carries a `deprecated` field with the same text.
+
+### Get Gripper Position (deprecated)
 
 Get the current gripper position:
 
@@ -56,7 +71,7 @@ Response:
 
 `position_radians` is derived from the percentage and exists so single-key get/set round-trips keep working.
 
-### Set Gripper Position
+### Set Gripper Position (deprecated)
 
 Set the gripper opening as a percentage of its calibrated range:
 
@@ -111,10 +126,10 @@ The arm takes the same flag, but in the `extra` argument of `MoveToJointPosition
 `DoCommand` has an `extra` parameter — the arm's included — so on the gripper's high-rate
 write path the command map is the only place to put it.
 
-### Get and Set shorthand
+### Get and Set shorthand (deprecated)
 
-A two-key shorthand covers the common read/write pair. It is the form intended for
-high-rate external callers, and it is a supported part of this component's API:
+A two-key shorthand covers the common read/write pair. Both keys are deprecated in favor of
+`GetPercentOpen` and `SetPercentOpen`:
 
 ```json
 { "get": true }

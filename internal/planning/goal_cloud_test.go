@@ -221,27 +221,26 @@ func TestConePositionalBoxNotRadius(t *testing.T) {
 	assert.True(t, c.PoseInCloud(testGoal(), offset(1.0005, 1.0005, 1.0005)))
 }
 
-// TestRDKContractThetaReportsTiltAzimuth documents why coneToPoseCloud sets Theta: 180, by
-// pinning the mechanism directly: the relative Theta reports a tilt's AZIMUTH, not its roll.
+// TestRDKContractThetaReportsTiltAzimuth pins two rdk contracts behind coneToPoseCloud's Theta.
 //
-// A characterization test for rdk's Theta semantics, not a guard on coneToPoseCloud (which
-// overwrites Theta, so a mutation there is a no-op here -- TestConeBoundsTiltIsotropically
-// guards the mapping end-to-end). It earns its place by pinning the rdk contract nothing else
-// asserts: ovX.Theta == 90 and ovY.Theta == 0. Should an rdk upgrade change those semantics,
-// the acceptance tests would fail with vague mismatches while this one names the broken
-// contract outright.
-//
-// The tempting shorthand -- "a smaller Theta rejects tilts" -- is FALSE: Theta=0 below rejects
-// a tilt about X but would ACCEPT one about Y (azimuth 90 reports Theta=0). It actually carves
-// out a wedge of tilt DIRECTIONS, and since reported Theta sweeps the full [-180, 180] as
-// azimuth goes around, only a leeway of 180 admits every azimuth.
+// The relative orientation vector's Theta reports a tilt's AZIMUTH, not its roll (ovX.Theta ==
+// 90, ovY.Theta == 0). Before rdk's "Measure PoseCloud theta as twist about the goal's Z axis"
+// (#6633, after v1.11.0) PoseInCloud bounded that raw Theta, so any leeway below 180 carved
+// out a wedge of tilt directions. Since #6633 it bounds the twist about the goal's Z instead:
+// a pure tilt uses none of Theta, and Theta now constrains roll alone. Theta 180 still means
+// free roll under both, which is why coneToPoseCloud is unchanged. A viam-server older than
+// #6633 still applies the old rule, so do not lower Theta on the strength of this test.
 func TestRDKContractThetaReportsTiltAzimuth(t *testing.T) {
-	broken := coneCloud(30)
-	broken.Theta = 0 // the "obvious simplification"
-	assert.False(t, broken.PoseInCloud(testGoal(), tiltedBy(1, 0, 5)),
-		"with Theta=0 even a 5deg tilt is rejected, defeating the cone entirely")
+	rollPinned := coneCloud(30)
+	rollPinned.Theta = 0
+	assert.True(t, rollPinned.PoseInCloud(testGoal(), tiltedBy(1, 0, 5)),
+		"a pure tilt about X uses none of Theta")
+	assert.True(t, rollPinned.PoseInCloud(testGoal(), tiltedBy(0, 1, 5)),
+		"a pure tilt about Y uses none of Theta")
+	rolled := spatialmath.Compose(testGoal(), spatialmath.NewPoseFromOrientation(
+		&spatialmath.R4AA{RX: 0, RY: 0, RZ: 1, Theta: utils.DegToRad(5)}))
+	assert.False(t, rollPinned.PoseInCloud(testGoal(), rolled), "a 5deg roll exceeds Theta=0")
 
-	// Proof of the cause: a pure tilt about X reports Theta=90, about Y reports Theta=0.
 	ovX := spatialmath.PoseBetween(testGoal(), tiltedBy(1, 0, 5)).Orientation().OrientationVectorDegrees()
 	assert.InDelta(t, 90.0, ovX.Theta, 1e-6, "tilt about X reports Theta=90, not roll")
 	ovY := spatialmath.PoseBetween(testGoal(), tiltedBy(0, 1, 5)).Orientation().OrientationVectorDegrees()

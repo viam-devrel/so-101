@@ -135,6 +135,31 @@ func TestWaitForServosToStopHonorsContextCancellation(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+// A gripper move superseded mid-wait must exit promptly, and the wait must not hold the bus
+// between polls, or a streamed gripper would starve arm writes.
+func TestWaitForServosToStopReleasesTheBusAndExitsOnCancel(t *testing.T) {
+	ft := testfake.NewFakeTransport()
+	ft.SetRegister(6, feetech.RegMoving.Address, []byte{1})
+	h := testHandle(t, ft)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.WaitForServosToStop(ctx, []int{6}, 5000) }()
+
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	require.NoError(t, h.MoveServoPercent(context.Background(), 1, 50, 0))
+	assert.Less(t, time.Since(start), 40*time.Millisecond, "a write must not queue behind the wait")
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("WaitForServosToStop did not exit promptly on cancel")
+	}
+}
+
 func TestWaitForServosToStopFailsFastWhileDisconnected(t *testing.T) {
 	h := testHandle(t, testfake.NewFakeTransport())
 	h.entry.session.Store(nil)

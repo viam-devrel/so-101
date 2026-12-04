@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"sync"
-	"sync/atomic"
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/gripper"
@@ -19,6 +18,7 @@ import (
 	"go.viam.com/rdk/spatialmath"
 
 	"so_arm/internal/geometry"
+	"so_arm/internal/moveslot"
 	"so_arm/internal/servocmd"
 )
 
@@ -89,10 +89,11 @@ type so101Gripper struct {
 	servoID     int
 	model       referenceframe.Model
 
-	mu       sync.Mutex
-	isMoving atomic.Bool
+	motion          moveslot.Slot
+	deprecationOnce sync.Once
 
-	// Gripper positions in percentage, 0-100%
+	// mu guards openPosition and closedPosition, the 0-100% set points Open and Grab drive to.
+	mu             sync.Mutex
 	openPosition   float64
 	closedPosition float64
 
@@ -236,14 +237,57 @@ func (g *so101Gripper) servoDo(
 func (g *so101Gripper) moveToPercent(ctx context.Context, percent float64, wait bool) error {
 	if _, err := g.servoDo(ctx, servocmd.CmdServoMove,
 		map[string]interface{}{"percent": servocmd.ClampPercent(percent)}); err != nil {
-		return err
+		return ctxErrOr(ctx, err)
 	}
 	if !wait {
 		return nil
 	}
 	_, err := g.servoDo(ctx, servocmd.CmdServoWaitStop,
 		map[string]interface{}{"timeout_ms": gripperSettleTimeoutMs})
+	return ctxErrOr(ctx, err)
+}
+
+// moveTo supersedes any running motion call and moves the jaw to percent of its calibrated
+// range. SetPercentOpen and the position DoCommands all move through it.
+func (g *so101Gripper) moveTo(ctx context.Context, percent float64, wait bool) error {
+	ctx, done, err := g.motion.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return g.moveToPercent(ctx, percent, wait)
+}
+
+// ctxErrOr prefers ctx's own error, since a remote arm returns cancellation as a gRPC status.
+func ctxErrOr(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return err
+}
+
+// setPoints returns the closed and open percentages Grab and Open drive to.
+func (g *so101Gripper) setPoints() (closed, open float64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.closedPosition, g.openPosition
+}
+
+// warnDeprecated logs, once per gripper, that the position DoCommands are deprecated.
+func (g *so101Gripper) warnDeprecated(key string) {
+	g.deprecationOnce.Do(func() { g.logger.Warn(deprecationNotice(key)) })
+}
+
+// deprecationNotice is the text both the log warning and the "deprecated" response key carry.
+func deprecationNotice(key string) string {
+	return fmt.Sprintf("DoCommand %q is deprecated and will be removed in a future release; "+
+		"use the gripper API's SetPercentOpen and GetPercentOpen instead", key)
+}
+
+// withDeprecation adds the "deprecated" key to a successful deprecated command's response.
+func withDeprecation(key string, res map[string]interface{}) map[string]interface{} {
+	res["deprecated"] = deprecationNotice(key)
+	return res
 }
 
 // positionPercent reads the servo's current opening as a percentage.
@@ -264,15 +308,16 @@ func (g *so101Gripper) positionPercent(ctx context.Context) (float64, error) {
 const gripperSettleTimeoutMs = 2000
 
 func (g *so101Gripper) Open(ctx context.Context, extra map[string]interface{}) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	g.isMoving.Store(true)
-	defer g.isMoving.Store(false)
+	ctx, done, err := g.motion.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	g.logger.Debug("Opening gripper")
 
-	if err := g.moveToPercent(ctx, g.openPosition, true); err != nil {
+	_, openPosition := g.setPoints()
+	if err := g.moveToPercent(ctx, openPosition, true); err != nil {
 		return fmt.Errorf("failed to open gripper: %w", err)
 	}
 
@@ -281,25 +326,29 @@ func (g *so101Gripper) Open(ctx context.Context, extra map[string]interface{}) e
 }
 
 func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	g.isMoving.Store(true)
-	defer g.isMoving.Store(false)
+	ctx, done, err := g.motion.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
 
 	g.logger.Debug("Attempting to grab with gripper")
 
-	if err := g.moveToPercent(ctx, g.closedPosition, true); err != nil {
+	closedPosition, _ := g.setPoints()
+	if err := g.moveToPercent(ctx, closedPosition, true); err != nil {
 		return false, fmt.Errorf("failed to close gripper: %w", err)
 	}
 
 	currentPercent, err := g.positionPercent(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		g.logger.Warnf("Failed to read gripper position after grab: %v", err)
 		return true, nil
 	}
 
-	positionDifference := currentPercent - g.closedPosition
+	positionDifference := currentPercent - closedPosition
 	threshold := 15.0
 
 	grabbed := positionDifference > threshold
@@ -313,18 +362,58 @@ func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (
 	return grabbed, nil
 }
 
-// Stop halts only this gripper's servo. The previous implementation called a controller
-// Stop that zeroed velocity on every servo on the shared bus, so stopping the gripper also
-// killed any in-flight arm motion.
+// SetPercentOpen moves the jaw to percentOpen of the way from the Grab set point (0.0) to the
+// Open set point (1.0), blocking like Open until the jaw settles, stalls or the wait times out.
+// A newer motion call or Stop cancels it.
+func (g *so101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	if err := validatePercentOpen(percentOpen); err != nil {
+		return err
+	}
+	closedPosition, openPosition := g.setPoints()
+	if err := g.moveTo(ctx, closedPosition+percentOpen*(openPosition-closedPosition), true); err != nil {
+		return fmt.Errorf("failed to set gripper opening: %w", err)
+	}
+	return nil
+}
+
+// PercentOpen reads the jaw's opening and maps it onto the SetPercentOpen scale, clamped to
+// [0, 1]. On a leader gripper this is the operator's trigger position.
+func (g *so101Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	percent, err := g.positionPercent(ctx)
+	if err != nil {
+		return 0, err
+	}
+	closedPosition, openPosition := g.setPoints()
+	if openPosition == closedPosition {
+		return 0, fmt.Errorf("open and closed positions are both %.1f%%, so the opening is undefined", openPosition)
+	}
+	return math.Max(0, math.Min(1, (percent-closedPosition)/(openPosition-closedPosition))), nil
+}
+
+// Properties reports that this gripper supports SetPercentOpen and PercentOpen.
+func (g *so101Gripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: true}, nil
+}
+
+func validatePercentOpen(percentOpen float64) error {
+	if math.IsNaN(percentOpen) || percentOpen < 0 || percentOpen > 1 {
+		return fmt.Errorf("percent_open must be between 0.0 and 1.0, got %v", percentOpen)
+	}
+	return nil
+}
+
+// Stop cancels any in-flight gripper move, then halts only this gripper's servo. The previous
+// implementation called a controller Stop that zeroed velocity on every servo on the shared
+// bus, so stopping the gripper also killed any in-flight arm motion.
 func (g *so101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
-	g.isMoving.Store(false)
+	g.motion.Stop(ctx)
 	_, err := g.servoDo(ctx, servocmd.CmdServoStop, nil)
 	return err
 }
 
 func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
 	// Fast path: mid-command is never wrong, and avoids bus traffic during a move.
-	if g.isMoving.Load() {
+	if g.motion.InFlight() {
 		return true, nil
 	}
 
@@ -333,12 +422,12 @@ func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
 		// A remote arm may run an older module build with no servo_moving; fall back to
 		// the intent flag rather than fail a call teleop may poll repeatedly.
 		g.logger.Debugf("servo_moving failed, falling back to intent flag: %v", err)
-		return g.isMoving.Load(), nil
+		return g.motion.InFlight(), nil
 	}
 	moving, ok := res["moving"].(bool)
 	if !ok {
 		g.logger.Debug("servo_moving response missing 'moving', falling back to intent flag")
-		return g.isMoving.Load(), nil
+		return g.motion.InFlight(), nil
 	}
 	return moving, nil
 }
@@ -380,58 +469,64 @@ func gripperSetPositionPercent(cmd map[string]interface{}) (float64, bool) {
 	return 0, false
 }
 
+// DoCommand handles the gripper's custom commands.
+//
+// The "set", "get", "set_position" and "get_position" commands are deprecated and will be
+// removed in a future release; use SetPercentOpen and PercentOpen instead. They move and read
+// through the same code as those methods, in native 0-100 percent.
 func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	if cmd["get"] == true {
+		g.warnDeprecated("get")
 		percentPos, err := g.positionPercent(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"position": percentPos}, nil
+		return withDeprecation("get", map[string]interface{}{"position": percentPos}), nil
 	}
 
 	if percentPos, ok := cmd["set"].(float64); ok {
+		g.warnDeprecated("set")
 		percentPos = servocmd.ClampPercent(percentPos)
-
-		g.mu.Lock()
-		defer g.mu.Unlock()
-
-		g.isMoving.Store(true)
-		defer g.isMoving.Store(false)
-
-		if err := g.moveToPercent(ctx, percentPos, servocmd.WaitArg(cmd)); err != nil {
+		if err := g.moveTo(ctx, percentPos, servocmd.WaitArg(cmd)); err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"position": percentPos}, nil
+		return withDeprecation("set", map[string]interface{}{"position": percentPos}), nil
 	}
 
 	switch cmd["command"] {
 	case "get_position":
+		g.warnDeprecated("get_position")
 		percentPos, err := g.positionPercent(ctx)
 		if err != nil {
 			return nil, err
 		}
+		closedPosition, openPosition := g.setPoints()
 
-		return map[string]interface{}{
+		return withDeprecation("get_position", map[string]interface{}{
 			// position_radians is now derived from the percentage rather than read as a
 			// radian value, so single-key get/set round-trips (arm-recorder) keep working.
 			"position_radians":    (percentPos/100.0*2.0 - 1.0) * math.Pi,
 			"position_percentage": percentPos,
-			"open_position":       g.openPosition,
-			"closed_position":     g.closedPosition,
-		}, nil
+			"open_position":       openPosition,
+			"closed_position":     closedPosition,
+		}), nil
 
 	case "set_position":
-		g.mu.Lock()
-		defer g.mu.Unlock()
-
-		g.isMoving.Store(true)
-		defer g.isMoving.Store(false)
+		g.warnDeprecated("set_position")
 
 		// The raw servo_position form goes to the arm as raw ticks; the arm owns the
 		// calibration needed to interpret them, so the gripper no longer converts.
 		if servoPos, ok := servocmd.FloatArg(cmd, "servo_position"); ok {
-			_, err := g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
-			return map[string]interface{}{"success": err == nil}, err
+			ctx, done, err := g.motion.Begin(ctx)
+			if err != nil {
+				return map[string]interface{}{"success": false}, err
+			}
+			defer done()
+			_, err = g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
+			if err = ctxErrOr(ctx, err); err != nil {
+				return map[string]interface{}{"success": false}, err
+			}
+			return withDeprecation("set_position", map[string]interface{}{"success": true}), nil
 		}
 
 		targetPercent, ok := gripperSetPositionPercent(cmd)
@@ -439,8 +534,10 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 			return nil, fmt.Errorf("set_position command requires 'percentage', 'position_percentage', or 'servo_position' parameter")
 		}
 
-		err := g.moveToPercent(ctx, targetPercent, servocmd.WaitArg(cmd))
-		return map[string]interface{}{"success": err == nil}, err
+		if err := g.moveTo(ctx, targetPercent, servocmd.WaitArg(cmd)); err != nil {
+			return map[string]interface{}{"success": false}, err
+		}
+		return withDeprecation("set_position", map[string]interface{}{"success": true}), nil
 
 	case "set_torque":
 		enable, ok := cmd["enable"].(bool)
@@ -468,6 +565,8 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		return out, nil
 
 	case "calibrate_positions":
+		g.mu.Lock()
+		defer g.mu.Unlock()
 		if openPos, ok := cmd["open_position"].(float64); ok {
 			if openPos >= 0 && openPos <= 100 {
 				g.openPosition = openPos
@@ -516,10 +615,10 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 	}
 }
 
-// Close releases nothing: the gripper owns no serial connection. The arm it depends on
-// owns the bus and is torn down on its own schedule.
+// Close cancels any in-flight motion call. It releases nothing else: the gripper owns no
+// serial connection. The arm it depends on owns the bus and is torn down on its own schedule.
 func (g *so101Gripper) Close(ctx context.Context) error {
-	return nil
+	return g.motion.Close(ctx)
 }
 
 func (g *so101Gripper) CurrentInputs(ctx context.Context) ([]referenceframe.Input, error) {
