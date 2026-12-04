@@ -448,3 +448,117 @@ func TestDeprecatedGetCommandsAgreeWithPercentOpen(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, p*95, res["position"], 1e-9)
 }
+
+// holdFirstWait makes the first servo_wait_stop ignore cancellation until released, as a slow
+// bus exchange or a gRPC hop to a remote arm would, so later calls pile up waiting for the slot.
+// Every later wait returns at once.
+func holdFirstWait(fa *fakeServoArm) (release func()) {
+	ch := make(chan struct{})
+	var n atomic.Int32
+	fa.mu.Lock()
+	fa.onWaitStop = func(ctx context.Context) error {
+		if n.Add(1) == 1 {
+			<-ch
+			return ctx.Err()
+		}
+		return nil
+	}
+	fa.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { close(ch) }) }
+}
+
+func (f *fakeServoArm) movePercents() []float64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []float64
+	for _, c := range f.commands {
+		if c["command"] == servocmd.CmdServoMove {
+			out = append(out, c["percent"].(float64))
+		}
+	}
+	return out
+}
+
+// opMgr.New does not order competing waiters, so without the sequence guard the older of two
+// calls waiting for the slot could win it last and overwrite the newer target.
+func TestOlderWaitingCallNeverOverwritesANewerOne(t *testing.T) {
+	fa := newFakeServoArm()
+	g := newTestGripper(t, fa)
+	release := holdFirstWait(fa)
+
+	a := make(chan error, 1)
+	go func() { a <- g.SetPercentOpen(context.Background(), 1, nil) }()
+	waitFor(t, "A to hold the slot", func() bool { return fa.count(servocmd.CmdServoWaitStop) == 1 })
+
+	b := make(chan error, 1)
+	go func() { b <- g.SetPercentOpen(context.Background(), 0.2, nil) }()
+	waitFor(t, "B to enter", func() bool { return g.motionSeq.Load() == 2 })
+	c := make(chan error, 1)
+	go func() { c <- g.SetPercentOpen(context.Background(), 0.6, nil) }()
+	waitFor(t, "C to enter", func() bool { return g.motionSeq.Load() == 3 })
+	time.Sleep(10 * time.Millisecond)
+	assert.Equal(t, []float64{95}, fa.movePercents(), "B and C must still be waiting for the slot")
+
+	release()
+	assert.ErrorIs(t, recvWithin(t, a, time.Second, "A"), context.Canceled)
+	assert.ErrorIs(t, recvWithin(t, b, time.Second, "B"), context.Canceled)
+	cErr := recvWithin(t, c, time.Second, "C")
+	if cErr != nil {
+		t.Log("C was interrupted after writing its goal by the stale B")
+		assert.ErrorIs(t, cErr, context.Canceled)
+	}
+	assert.NotContains(t, fa.movePercents(), 19.0, "B must write nothing")
+	assert.InDelta(t, 57.0, fa.lastMovePercent(t), 1e-9)
+	assert.False(t, isMoving(t, g))
+}
+
+func TestConcurrentBurstEndsOnTheLastEnteredCall(t *testing.T) {
+	const n = 50
+	fa := newFakeServoArm()
+	g := newTestGripper(t, fa)
+	release := holdFirstWait(fa)
+
+	first := make(chan error, 1)
+	go func() { first <- g.SetPercentOpen(context.Background(), 1, nil) }()
+	waitFor(t, "the first call to hold the slot", func() bool { return fa.count(servocmd.CmdServoWaitStop) == 1 })
+
+	var wg sync.WaitGroup
+	for i := range n {
+		target := float64(i) / 100
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = g.SetPercentOpen(context.Background(), target, nil)
+		}()
+		waitFor(t, "the call to enter", func() bool { return g.motionSeq.Load() == uint64(i+2) })
+	}
+	release()
+	wg.Wait()
+	<-first
+	assert.InDelta(t, float64(n-1)/100*95, fa.lastMovePercent(t), 1e-9)
+	assert.False(t, isMoving(t, g))
+}
+
+func TestStopMakesWaitingCallsStale(t *testing.T) {
+	fa := newFakeServoArm()
+	g := newTestGripper(t, fa)
+	release := holdFirstWait(fa)
+
+	a := make(chan error, 1)
+	go func() { a <- g.SetPercentOpen(context.Background(), 1, nil) }()
+	waitFor(t, "A to hold the slot", func() bool { return fa.count(servocmd.CmdServoWaitStop) == 1 })
+	b := make(chan error, 1)
+	go func() { b <- g.SetPercentOpen(context.Background(), 0.2, nil) }()
+	waitFor(t, "B to enter", func() bool { return g.motionSeq.Load() == 2 })
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- g.Stop(context.Background(), nil) }()
+	waitFor(t, "Stop to enter", func() bool { return g.motionSeq.Load() == 3 })
+	release()
+	require.NoError(t, recvWithin(t, stopped, time.Second, "Stop"))
+	assert.ErrorIs(t, recvWithin(t, b, time.Second, "B"), context.Canceled)
+	assert.ErrorIs(t, recvWithin(t, a, time.Second, "A"), context.Canceled)
+	assert.Equal(t, []float64{95}, fa.movePercents(), "nothing may be written after Stop")
+	assert.False(t, isMoving(t, g))
+}

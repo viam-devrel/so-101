@@ -80,6 +80,7 @@ type simulatedSO101Gripper struct {
 
 	opMgr           *operation.SingleOperationManager
 	inFlight        atomic.Int32
+	motionSeq       atomic.Uint64
 	deprecationOnce sync.Once
 
 	// lifetime management
@@ -179,7 +180,10 @@ func (g *simulatedSO101Gripper) updateForTime(now time.Time) {
 // moveTo sets the target opening and, when wait is true, blocks until the jaw reaches it, the
 // gripper is closed, or the context is canceled. A newer motion call or Stop cancels it.
 func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64, wait bool) error {
-	ctx, done := g.beginMotion(ctx)
+	ctx, done, err := g.beginMotion(ctx)
+	if err != nil {
+		return err
+	}
 	defer done()
 
 	g.mu.Lock()
@@ -209,13 +213,21 @@ func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64, wait bo
 
 // beginMotion registers a motion call and supersedes any running one. The count goes up
 // before opMgr.New so IsMoving has no false gap while one call hands over to the next.
-func (g *simulatedSO101Gripper) beginMotion(ctx context.Context) (context.Context, func()) {
+// opMgr.New does not order competing waiters, so a call that wins the slot after a newer
+// call or Stop has entered returns context.Canceled without moving.
+func (g *simulatedSO101Gripper) beginMotion(ctx context.Context) (context.Context, func(), error) {
 	g.inFlight.Add(1)
+	seq := g.motionSeq.Add(1)
 	ctx, done := g.opMgr.New(ctx)
-	return ctx, func() {
+	release := func() {
 		done()
 		g.inFlight.Add(-1)
 	}
+	if g.motionSeq.Load() != seq {
+		release()
+		return nil, nil, context.Canceled
+	}
+	return ctx, release, nil
 }
 
 func (g *simulatedSO101Gripper) Name() resource.Name {
@@ -263,6 +275,7 @@ func (g *simulatedSO101Gripper) Properties(ctx context.Context, extra map[string
 
 // Stop cancels any in-flight move and halts the jaw where it currently is.
 func (g *simulatedSO101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
+	g.motionSeq.Add(1)
 	g.opMgr.CancelRunning(ctx)
 	g.mu.Lock()
 	defer g.mu.Unlock()
