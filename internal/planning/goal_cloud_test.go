@@ -96,7 +96,7 @@ func TestConeToPoseCloudFields(t *testing.T) {
 	assert.Equal(t, 1.0, c.OX)
 	assert.Equal(t, 1.0, c.OY)
 	assert.InDelta(t, 1-math.Cos(utils.DegToRad(30)), c.OZ, 1e-12)
-	// MUST be 180: Theta encodes tilt AZIMUTH, not roll. See the spec.
+	// MUST be 180: the only value correct on viam-server both before and after v1.12.
 	assert.Equal(t, 180.0, c.Theta)
 }
 
@@ -224,9 +224,9 @@ func TestConePositionalBoxNotRadius(t *testing.T) {
 // TestRDKContractThetaReportsTiltAzimuth pins how the reported Theta and PoseInCloud's Theta
 // check relate, since coneToPoseCloud's Theta: 180 must hold on every viam-server it may meet.
 //
-// rdk <= v1.18 compared the relative orientation vector's Theta, which reports a tilt's
+// rdk <= v1.11 compared the relative orientation vector's Theta, which reports a tilt's
 // AZIMUTH, not its roll -- so Theta=0 rejected a tilt about X and any leeway under 180 carved
-// out a wedge of tilt directions. rdk v1.19 bounds the twist about the goal's Z axis instead,
+// out a wedge of tilt directions. rdk >= v1.12 bounds the twist about the goal's Z axis instead,
 // so a pure tilt uses none of Theta. The module only sends the cloud and the SERVER evaluates
 // it, so older servers still use the old semantics; 180 is the one value correct under both.
 // This asserts the new contract; the reported-Theta checks below still hold on both.
@@ -234,7 +234,7 @@ func TestRDKContractThetaReportsTiltAzimuth(t *testing.T) {
 	strict := coneCloud(30)
 	strict.Theta = 0
 	assert.True(t, strict.PoseInCloud(testGoal(), tiltedBy(1, 0, 5)),
-		"rdk >= v1.19: a pure tilt uses none of the Theta leeway")
+		"rdk >= v1.12: a pure tilt uses none of the Theta leeway")
 
 	// Proof of the cause: a pure tilt about X reports Theta=90, about Y reports Theta=0.
 	ovX := spatialmath.PoseBetween(testGoal(), tiltedBy(1, 0, 5)).Orientation().OrientationVectorDegrees()

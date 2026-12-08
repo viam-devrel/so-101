@@ -390,8 +390,8 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   claim below:
   - `PoseInCloud` compares the *relative* pose `PoseBetween(goal, candidate)`, where zero
     deviation is the orientation vector `(0,0,1)`.
-  - **On viam-server <= v1.18, `Theta` encodes the AZIMUTH of a tilt, not roll.** rdk
-    v1.19 changed `PoseInCloud` to bound the true twist about the goal Z (a pure tilt uses
+  - **On viam-server <= v1.11, `Theta` encodes the AZIMUTH of a tilt, not roll.** rdk
+    v1.12 changed `PoseInCloud` to bound the true twist about the goal Z (a pure tilt uses
     none of it), but the SERVER evaluates the cloud, so the old semantics still apply on older
     servers and 180 is the only value correct on both. Old behaviour, measured exactly:
     `Theta = 90 - azimuth`, independent of tilt magnitude (about X → 90, about Y → 0,
