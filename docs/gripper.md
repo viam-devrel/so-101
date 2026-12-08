@@ -29,6 +29,13 @@ Where `arm-1` is the name of your `devrel:so101:arm` component. Configure the ar
 | `gripper_type` | string | Optional     | Which gripper meshes `Geometries()` serves for the 3D viewer: `follower` (moving jaw, default) or `leader` (thumb-loop handle + trigger). The moving part articulates with the live gripper opening.                                                  |
 | `mesh_detail`  | string | Optional     | Gripper mesh resolution: `low` (decimated, the default) or `high` (full resolution). `Geometries()` is also the motion-planning collision geometry, so `low` keeps planning fast; `high` is mainly for visual comparison.                             |
 
+## Percent open
+
+`SetPercentOpen` / `PercentOpen` (`get_percent_open` in other SDKs) use a 0.0 (closed) to 1.0
+(open) scale mapped linearly onto the `Grab`/`Open` set points (see
+[Calibrate Positions](#calibrate-positions)). `SetPercentOpen` blocks until the jaw settles;
+`PercentOpen` is clamped to `[0, 1]`. Requires viam-server >= 1.19.0.
+
 ## DoCommand
 
 The gripper component provides several custom commands:

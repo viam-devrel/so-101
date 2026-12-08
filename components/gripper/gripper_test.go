@@ -471,3 +471,28 @@ func TestGripperPercentWritesHonorTheWaitFlag(t *testing.T) {
 		})
 	}
 }
+
+// SetPercentOpen's endpoints are Grab's and Open's targets, and PercentOpen inverts it.
+func TestGripperPercentOpenMapsOntoOpenClosedRange(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeServoArm()
+	g := newTestGripper(t, fa)
+	g.closedPosition, g.openPosition = 10, 90
+
+	require.NoError(t, g.SetPercentOpen(ctx, 0.5, nil))
+	assert.Equal(t, []string{servocmd.CmdServoMove, servocmd.CmdServoWaitStop}, fa.issued())
+	assert.Equal(t, 50.0, fa.lastCommand(servocmd.CmdServoMove)["percent"])
+
+	assert.Error(t, g.SetPercentOpen(ctx, 1.5, nil))
+
+	for _, c := range []struct{ servoPct, want float64 }{{10, 0}, {30, 0.25}, {90, 1}, {100, 1}, {0, 0}} {
+		fa.percent = c.servoPct
+		got, err := g.PercentOpen(ctx, nil)
+		require.NoError(t, err)
+		assert.InDelta(t, c.want, got, 1e-9, "servo at %v%%", c.servoPct)
+	}
+
+	props, err := g.Properties(ctx, nil)
+	require.NoError(t, err)
+	assert.True(t, props.PercentOpenSupported)
+}

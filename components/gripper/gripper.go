@@ -313,6 +313,43 @@ func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (
 	return grabbed, nil
 }
 
+// SetPercentOpen maps 0.0..1.0 linearly onto closedPosition..openPosition, the same
+// endpoints Grab and Open drive to.
+func (g *so101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	if math.IsNaN(percentOpen) || percentOpen < 0 || percentOpen > 1 {
+		return fmt.Errorf("percent_open must be between 0.0 and 1.0, got %v", percentOpen)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.isMoving.Store(true)
+	defer g.isMoving.Store(false)
+
+	target := g.closedPosition + percentOpen*(g.openPosition-g.closedPosition)
+	if err := g.moveToPercent(ctx, target, true); err != nil {
+		return fmt.Errorf("failed to set gripper opening: %w", err)
+	}
+	return nil
+}
+
+// PercentOpen is the inverse of SetPercentOpen's mapping, clamped to 0..1 since the jaw can
+// sit past either endpoint (e.g. above openPosition).
+func (g *so101Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	pct, err := g.positionPercent(ctx)
+	if err != nil {
+		return 0, err
+	}
+	span := g.openPosition - g.closedPosition
+	if span == 0 {
+		return 0, fmt.Errorf("open_position and closed_position are both %.1f%%", g.openPosition)
+	}
+	return math.Max(0, math.Min(1, (pct-g.closedPosition)/span)), nil
+}
+
+func (g *so101Gripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: true}, nil
+}
+
 // Stop halts only this gripper's servo. The previous implementation called a controller
 // Stop that zeroed velocity on every servo on the shared bus, so stopping the gripper also
 // killed any in-flight arm motion.
