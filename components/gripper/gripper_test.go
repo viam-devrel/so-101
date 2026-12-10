@@ -111,9 +111,6 @@ func newFakeServoArm() *fakeServoArm {
 func (f *fakeServoArm) Name() resource.Name { return f.name }
 
 func (f *fakeServoArm) DoCommand(ctx context.Context, cmd map[string]any) (map[string]any, error) {
-	if cmd["command"] == servocmd.CmdServoMove && ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
 	f.mu.Lock()
 	f.commands = append(f.commands, cmd)
 	waitHook := f.onWaitStop
@@ -263,13 +260,12 @@ func TestGripperStopIsScopedToItsOwnServo(t *testing.T) {
 	assert.Equal(t, 6, fa.lastCommand(servocmd.CmdServoStop)["servo_id"])
 }
 
-// The atomic intent flag is a fast path: when set, IsMoving must return true without
+// A running operation is a fast path: while one is, IsMoving must return true without
 // sending any servo_moving DoCommand at all.
 func TestGripperIsMovingFastPathShortCircuits(t *testing.T) {
 	fa := newFakeServoArm()
 	g := newTestGripper(t, fa)
-	_, finish, err := g.motion.Begin(context.Background())
-	require.NoError(t, err)
+	_, finish := g.opMgr.New(context.Background())
 	t.Cleanup(finish)
 
 	moving, err := g.IsMoving(context.Background())
@@ -323,8 +319,7 @@ func TestGripperIsMovingFallbackReReadsFlagAfterRoundTrip(t *testing.T) {
 	fa.doErr = errors.New("unknown servo command: servo_moving")
 	g := newTestGripper(t, fa)
 	fa.onServoMoving = func() {
-		_, finish, err := g.motion.Begin(context.Background())
-		require.NoError(t, err)
+		_, finish := g.opMgr.New(context.Background())
 		t.Cleanup(finish)
 	}
 

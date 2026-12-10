@@ -13,12 +13,12 @@ import (
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/gripper"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/operation"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
 
 	"so_arm/internal/geometry"
-	"so_arm/internal/moveslot"
 	"so_arm/internal/servocmd"
 )
 
@@ -89,7 +89,7 @@ type so101Gripper struct {
 	servoID     int
 	model       referenceframe.Model
 
-	motion          moveslot.Slot
+	opMgr           *operation.SingleOperationManager
 	deprecationOnce sync.Once
 
 	// mu guards openPosition and closedPosition, the 0-100% set points Open and Grab drive to.
@@ -148,6 +148,7 @@ func newSO101Gripper(ctx context.Context, deps resource.Dependencies, conf resou
 	g := &so101Gripper{
 		name:           conf.ResourceName(),
 		logger:         logger,
+		opMgr:          operation.NewSingleOperationManager(),
 		arm:            armDep,
 		gripperType:    gripperType,
 		meshDetail:     meshDetail,
@@ -235,6 +236,10 @@ func (g *so101Gripper) servoDo(
 
 // moveToPercent commands the servo. When wait is true it blocks until the servo settles.
 func (g *so101Gripper) moveToPercent(ctx context.Context, percent float64, wait bool) error {
+	// A call superseded while it waited for the operation manager must not send its target.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := g.servoDo(ctx, servocmd.CmdServoMove,
 		map[string]interface{}{"percent": servocmd.ClampPercent(percent)}); err != nil {
 		return ctxErrOr(ctx, err)
@@ -250,10 +255,7 @@ func (g *so101Gripper) moveToPercent(ctx context.Context, percent float64, wait 
 // moveTo supersedes any running motion call and moves the jaw to percent of its calibrated
 // range. SetPercentOpen and the position DoCommands all move through it.
 func (g *so101Gripper) moveTo(ctx context.Context, percent float64, wait bool) error {
-	ctx, done, err := g.motion.Begin(ctx)
-	if err != nil {
-		return err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 	return g.moveToPercent(ctx, percent, wait)
 }
@@ -308,10 +310,7 @@ func (g *so101Gripper) positionPercent(ctx context.Context) (float64, error) {
 const gripperSettleTimeoutMs = 2000
 
 func (g *so101Gripper) Open(ctx context.Context, extra map[string]interface{}) error {
-	ctx, done, err := g.motion.Begin(ctx)
-	if err != nil {
-		return err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 
 	g.logger.Debug("Opening gripper")
@@ -326,10 +325,7 @@ func (g *so101Gripper) Open(ctx context.Context, extra map[string]interface{}) e
 }
 
 func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (bool, error) {
-	ctx, done, err := g.motion.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 
 	g.logger.Debug("Attempting to grab with gripper")
@@ -406,14 +402,14 @@ func validatePercentOpen(percentOpen float64) error {
 // implementation called a controller Stop that zeroed velocity on every servo on the shared
 // bus, so stopping the gripper also killed any in-flight arm motion.
 func (g *so101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
-	g.motion.Stop(ctx)
+	g.opMgr.CancelRunning(ctx)
 	_, err := g.servoDo(ctx, servocmd.CmdServoStop, nil)
 	return err
 }
 
 func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
 	// Fast path: mid-command is never wrong, and avoids bus traffic during a move.
-	if g.motion.InFlight() {
+	if g.opMgr.OpRunning() {
 		return true, nil
 	}
 
@@ -422,12 +418,12 @@ func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
 		// A remote arm may run an older module build with no servo_moving; fall back to
 		// the intent flag rather than fail a call teleop may poll repeatedly.
 		g.logger.Debugf("servo_moving failed, falling back to intent flag: %v", err)
-		return g.motion.InFlight(), nil
+		return g.opMgr.OpRunning(), nil
 	}
 	moving, ok := res["moving"].(bool)
 	if !ok {
 		g.logger.Debug("servo_moving response missing 'moving', falling back to intent flag")
-		return g.motion.InFlight(), nil
+		return g.opMgr.OpRunning(), nil
 	}
 	return moving, nil
 }
@@ -517,12 +513,12 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		// The raw servo_position form goes to the arm as raw ticks; the arm owns the
 		// calibration needed to interpret them, so the gripper no longer converts.
 		if servoPos, ok := servocmd.FloatArg(cmd, "servo_position"); ok {
-			ctx, done, err := g.motion.Begin(ctx)
-			if err != nil {
+			ctx, done := g.opMgr.New(ctx)
+			defer done()
+			if err := ctx.Err(); err != nil {
 				return map[string]interface{}{"success": false}, err
 			}
-			defer done()
-			_, err = g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
+			_, err := g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
 			if err = ctxErrOr(ctx, err); err != nil {
 				return map[string]interface{}{"success": false}, err
 			}
@@ -618,7 +614,8 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 // Close cancels any in-flight motion call. It releases nothing else: the gripper owns no
 // serial connection. The arm it depends on owns the bus and is torn down on its own schedule.
 func (g *so101Gripper) Close(ctx context.Context) error {
-	return g.motion.Close(ctx)
+	g.opMgr.CancelRunning(ctx)
+	return nil
 }
 
 func (g *so101Gripper) CurrentInputs(ctx context.Context) ([]referenceframe.Input, error) {

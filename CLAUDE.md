@@ -22,7 +22,6 @@ internal/servo/        servo primitives: MotorCalibration, CalibratedServo,
 internal/geometry/     kinematic model builders + all embedded assets
 internal/planning/     approach-axis goal clouds
 internal/servocmd/     the servo_* DoCommand wire protocol
-internal/moveslot/     latest-wins slot serializing each gripper's motion calls
 internal/testfake/     test doubles shared across package boundaries
 assets/urdf/           runtime-loaded URDF + collision meshes + SO-ARM100 license
 tools/                 mesh/URDF generator scripts

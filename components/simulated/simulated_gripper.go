@@ -11,12 +11,12 @@ import (
 
 	"go.viam.com/rdk/components/gripper"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/operation"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
 
 	"so_arm/internal/geometry"
-	"so_arm/internal/moveslot"
 )
 
 // SO101SimulatedGripperModel is the model triplet for the hardware-free simulated SO-101 gripper.
@@ -78,7 +78,7 @@ type simulatedSO101Gripper struct {
 	model       referenceframe.Model
 	logger      logging.Logger
 
-	motion          moveslot.Slot
+	opMgr           *operation.SingleOperationManager
 	deprecationOnce sync.Once
 
 	// lifetime management
@@ -88,11 +88,10 @@ type simulatedSO101Gripper struct {
 	workers    sync.WaitGroup
 
 	// mu guards the fields below. currentPct/targetPct are 0 (closed) to 100 (open).
-	mu              sync.Mutex
-	currentPct      float64
-	targetPct       float64
-	lastUpdated     time.Time
-	travelPctPerSec float64
+	mu          sync.Mutex
+	currentPct  float64
+	targetPct   float64
+	lastUpdated time.Time
 }
 
 func newSimulatedSO101Gripper(
@@ -125,11 +124,10 @@ func newSimulatedSO101Gripper(
 		meshDetail:  meshDetail,
 		model:       model,
 		logger:      logger,
+		opMgr:       operation.NewSingleOperationManager(),
 		cancelCtx:   cancelCtx,
 		cancelFunc:  cancelFunc,
 		lastUpdated: time.Now(),
-
-		travelPctPerSec: gripperTravelPctPerSec,
 	}
 	g.startMotionSimulation()
 	return g, nil
@@ -164,7 +162,7 @@ func (g *simulatedSO101Gripper) updateForTime(now time.Time) {
 		return
 	}
 
-	step := g.travelPctPerSec * elapsed
+	step := gripperTravelPctPerSec * elapsed
 	if math.Abs(g.targetPct-g.currentPct) <= step {
 		g.currentPct = g.targetPct
 	} else if g.targetPct > g.currentPct {
@@ -177,11 +175,12 @@ func (g *simulatedSO101Gripper) updateForTime(now time.Time) {
 // moveTo sets the target opening and, when wait is true, blocks until the jaw reaches it, the
 // gripper is closed, or the context is canceled. A newer motion call or Stop cancels it.
 func (g *simulatedSO101Gripper) moveTo(ctx context.Context, pct float64, wait bool) error {
-	ctx, done, err := g.motion.Begin(ctx)
-	if err != nil {
+	ctx, done := g.opMgr.New(ctx)
+	defer done()
+	// A call superseded while it waited for the operation manager must not set its target.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer done()
 
 	g.mu.Lock()
 	g.targetPct = pct
@@ -253,7 +252,7 @@ func (g *simulatedSO101Gripper) Properties(ctx context.Context, extra map[string
 
 // Stop cancels any in-flight move and halts the jaw where it currently is.
 func (g *simulatedSO101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
-	g.motion.Stop(ctx)
+	g.opMgr.CancelRunning(ctx)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.targetPct = g.currentPct
@@ -262,7 +261,7 @@ func (g *simulatedSO101Gripper) Stop(ctx context.Context, extra map[string]inter
 
 // IsMoving reports whether a motion call is in flight or the jaw is mid-travel.
 func (g *simulatedSO101Gripper) IsMoving(ctx context.Context) (bool, error) {
-	if g.motion.InFlight() {
+	if g.opMgr.OpRunning() {
 		return true, nil
 	}
 	g.mu.Lock()
@@ -359,8 +358,7 @@ func (g *simulatedSO101Gripper) Close(ctx context.Context) error {
 	if g.closed.Swap(true) {
 		return nil
 	}
-	err := g.motion.Close(ctx)
 	g.cancelFunc()
 	g.workers.Wait()
-	return err
+	return nil
 }
