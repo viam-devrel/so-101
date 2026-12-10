@@ -9,7 +9,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	go.bug.st/serial v1.6.4
 	go.viam.com/api v0.1.611
-	go.viam.com/rdk v1.19.0-rc0
+	go.viam.com/rdk v1.19.0
 	go.viam.com/test v1.2.4
 	go.viam.com/utils v0.17.0
 	google.golang.org/protobuf v1.36.12
