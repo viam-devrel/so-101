@@ -187,7 +187,7 @@ Check the status of the serial controller, forwarded from the arm that owns it:
 
 ### Calibrate Positions
 
-Override the open and closed set points the `Open`/`Grab` API calls drive to, as percentages of the calibrated jaw range. Both arguments are optional and each is ignored unless it is within `[0, 100]`; supply one to change only that end. This tunes the component in memory and is not persisted — use the [calibration sensor](calibration.md#model-devrelso101calibration) to write a calibration file.
+Override the open and closed set points the `Open`/`Grab` API calls drive to, as percentages of the calibrated jaw range. Both arguments are optional and each is ignored unless it is within `[0, 100]`; supply one to change only that end. This tunes the component in memory and is not persisted — use the [calibration sensor](calibration.md#model-devrelso101calibration) to write a calibration file. It also rescales `SetPercentOpen`/`PercentOpen` and [teleop](teleop.md) gripper mirroring.
 
 ```json
 {

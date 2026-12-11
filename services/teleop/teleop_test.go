@@ -78,6 +78,13 @@ type fakeGripper struct {
 	// torqueLog records set_torque calls; torqueErr makes them fail.
 	torqueLog []bool
 	torqueErr error
+	// propsErr / noPercentOpen make Properties fail or report PercentOpenSupported=false.
+	propsErr      error
+	noPercentOpen bool
+}
+
+func (f *fakeGripper) Properties(context.Context, map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: !f.noPercentOpen}, f.propsErr
 }
 
 func (f *fakeGripper) Name() resource.Name { return f.name }
@@ -416,4 +423,39 @@ func TestTeleopStopToleratesALeaderGripperWithoutSetTorque(t *testing.T) {
 	la.mu.Lock()
 	test.That(t, la.torqueLog, test.ShouldResemble, []bool{false, true})
 	la.mu.Unlock()
+}
+
+func TestTeleopConstructorChecksGripperPercentOpen(t *testing.T) {
+	build := func(lg, fg *fakeGripper) error {
+		la := &fakeArm{name: arm.Named("l")}
+		fa := &fakeArm{name: arm.Named("f")}
+		deps := resource.Dependencies{la.name: la, fa.name: fa, lg.name: lg, fg.name: fg}
+		conf := resource.Config{
+			Name: "teleop", API: generic.API, Model: SO101TeleopModel,
+			ConvertedAttributes: &SO101TeleopConfig{
+				LeaderArm: "l", FollowerArm: "f", LeaderGripper: "lg", FollowerGripper: "fg",
+			},
+		}
+		svc, err := newSO101Teleop(context.Background(), deps, conf, logging.NewTestLogger(t))
+		if err == nil {
+			test.That(t, svc.Close(context.Background()), test.ShouldBeNil)
+		}
+		return err
+	}
+	mk := func(n string) *fakeGripper { return &fakeGripper{name: gripper.Named(n)} }
+
+	test.That(t, build(mk("lg"), mk("fg")), test.ShouldBeNil)
+
+	fg := mk("fg")
+	fg.noPercentOpen = true
+	err := build(mk("lg"), fg)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, `follower_gripper "fg"`)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "SetPercentOpen")
+
+	lg := mk("lg")
+	lg.propsErr = errors.New("unimplemented")
+	err = build(lg, mk("fg"))
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, `leader_gripper "lg"`)
 }

@@ -141,6 +141,20 @@ func newSO101Teleop(
 		}
 	}
 
+	if leaderGripper != nil && followerGripper != nil {
+		for _, g := range []struct {
+			key string
+			g   gripper.Gripper
+		}{{"leader_gripper", leaderGripper}, {"follower_gripper", followerGripper}} {
+			props, err := g.g.Properties(ctx, nil)
+			if err != nil || !props.PercentOpenSupported {
+				return nil, fmt.Errorf("%s %q must support SetPercentOpen/PercentOpen "+
+					"(needs a gripper module with percent-open support and viam-server >= 1.19; Properties: %+v, err: %v)",
+					g.key, g.g.Name().ShortName(), props, err)
+			}
+		}
+	}
+
 	rateHz := cfg.RateHz
 	if rateHz == 0 {
 		rateHz = defaultTeleopRateHz

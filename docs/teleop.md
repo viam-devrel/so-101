@@ -94,5 +94,7 @@ than backing up, so a rate the bus cannot sustain degrades silently to the rate 
 
 - Joint targets are sent to the follower with `wait: false` (non-blocking), so the follower continuously chases the most recent leader pose without queuing up moves.
 - When `manage_leader_torque` is enabled (the default), torque is restored on the leader when the loop stops for any reason — including reaching the error threshold or calling `Close` on the service. If a `leader_gripper` is configured, its trigger is then released again, since restoring the arm's torque also locks servo 6. A gripper on an older module build without `set_torque` logs a warning and stays locked.
+- Gripper mirroring requires both grippers to report `PercentOpenSupported` (a gripper module with `SetPercentOpen`/`PercentOpen` and viam-server >= 1.19); otherwise the service fails to construct, naming the gripper.
+- The mirror maps between each gripper's own Grab/Open set points: `PercentOpen` is clamped to [0, 1], so with default set points the follower tops out at the open set point (95%), where the earlier raw mirror reached 100%. Running `calibrate_positions` on either gripper rescales the mirror.
 - To use without gripper mirroring, omit both `leader_gripper` and `follower_gripper`.
 
