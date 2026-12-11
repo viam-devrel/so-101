@@ -655,7 +655,7 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   `Kinematics()` is ignored. The gripper sub serves no `Geometries()` (`noGeometryGripper`)
   because the arm model already has its meshes, posed in `tool` coordinates while `<name>`
   resolves to `tcp`. The composite constructor's close-on-gripper-failure is untested on
-  hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring (`Arm:
-  conf.Name`, the `arm.Named(conf.Name)` deps key, `MountedGripper` on the arm config copy) and
+  hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring
+  (`Arm: conf.Name`, the `arm.Named(conf.Name)` deps key, `MountedGripper` on the arm config copy) and
   `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting them
   leaves the suite green.
