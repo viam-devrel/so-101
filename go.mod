@@ -8,7 +8,7 @@ require (
 	github.com/pkg/errors v0.9.1
 	github.com/stretchr/testify v1.12.1
 	go.bug.st/serial v1.6.4
-	go.viam.com/api v0.1.611
+	go.viam.com/api v0.1.618
 	go.viam.com/rdk v1.19.0
 	go.viam.com/test v1.2.4
 	go.viam.com/utils v0.17.0
@@ -173,7 +173,7 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/viamrobotics/ice/v2 v2.3.40 // indirect
-	github.com/viamrobotics/webrtc/v3 v3.99.16 // indirect
+	github.com/viamrobotics/webrtc/v3 v3.99.17 // indirect
 	github.com/viamrobotics/zeroconf v1.1.0 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect
@@ -232,3 +232,5 @@ require (
 	gorgonia.org/vecf64 v0.9.0 // indirect
 	nhooyr.io/websocket v1.8.7 // indirect
 )
+
+replace go.viam.com/rdk => ../rdk

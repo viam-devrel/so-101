@@ -38,7 +38,7 @@ const timeSimulationInterval = 10 * time.Millisecond
 func init() {
 	resource.RegisterComponent(arm.API, SO101SimulatedModel,
 		resource.Registration[arm.Arm, *SO101SimulatedArmConfig]{
-			Constructor: newSimulatedSO101,
+			Constructor: NewArm,
 		},
 	)
 }
@@ -48,6 +48,9 @@ func init() {
 // joint motion in software, which makes it useful for testing configs, motion plans, and
 // the 3D scene viewer without a physical robot.
 type SO101SimulatedArmConfig struct {
+	// MountedGripper, set only by devrel:so101:robot, extends the model through the gripper to its TCP.
+	MountedGripper *geometry.MountedGripper `json:"-"`
+
 	// SpeedDegsPerSec is how fast each joint travels toward its target, in degrees per
 	// second. Defaults to defaultSimSpeedDegsPerSec when unset.
 	SpeedDegsPerSec float64 `json:"speed_degs_per_sec,omitempty"`
@@ -161,7 +164,7 @@ type simulatedSO101 struct {
 	visualizeEEFrame bool
 
 	// goalCloud is the resolved approach-axis tolerance pair. Set once in
-	// newSimulatedSO101 and never mutated (resource.AlwaysRebuild), so it needs no mutex.
+	// NewArm and never mutated (resource.AlwaysRebuild), so it needs no mutex.
 	goalCloud planning.GoalCloudConfig
 
 	// clock schedules streamed trajectory points. Zero value is the real clock; tests only.
@@ -180,7 +183,7 @@ type simulatedSO101 struct {
 	operation   simOperation
 }
 
-func newSimulatedSO101(
+func NewArm(
 	ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger,
 ) (arm.Arm, error) {
 	conf, err := resource.NativeConfig[*SO101SimulatedArmConfig](rawConf)
@@ -191,6 +194,11 @@ func newSimulatedSO101(
 	model, err := geometry.ArmModel(conf.UseURDF, conf.MeshDecimationRatios, conf.VisualizeEEFrame, rawConf.Name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kinematic model: %w", err)
+	}
+	if conf.MountedGripper != nil {
+		if model, err = geometry.WithGripper(model, *conf.MountedGripper, rawConf.Name); err != nil {
+			return nil, fmt.Errorf("failed to mount gripper on kinematic model: %w", err)
+		}
 	}
 
 	speedDegsPerSec := conf.SpeedDegsPerSec

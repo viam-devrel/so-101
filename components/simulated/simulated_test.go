@@ -33,7 +33,7 @@ func newTestSimArm(t *testing.T, speedRadPerSec float64) *simulatedSO101 {
 		},
 	}
 	// deps is nil: the joint-level simulation needs no motion service.
-	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	return a.(*simulatedSO101)
 }
@@ -113,7 +113,7 @@ func TestSimulatedUseURDF(t *testing.T) {
 		Name: "urdfSimArm", API: arm.API, Model: SO101SimulatedModel,
 		ConvertedAttributes: &SO101SimulatedArmConfig{UseURDF: true, SimulateTime: &simulateTime},
 	}
-	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, a.Close(context.Background())) }()
 	m, err := a.Kinematics(context.Background())
@@ -270,7 +270,7 @@ func TestSimulatedTimeSimulation(t *testing.T) {
 			SpeedDegsPerSec: 2000, // fast, so the move finishes quickly
 		},
 	}
-	a, err := newSimulatedSO101(ctx, nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(ctx, nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, a.Close(ctx)) }()
 
@@ -310,7 +310,7 @@ func TestSimulatedEEFrameMarker(t *testing.T) {
 			VisualizeEEFrame: true,
 		},
 	}
-	onArm, err := newSimulatedSO101(ctx, nil, onConf, logging.NewTestLogger(t))
+	onArm, err := NewArm(ctx, nil, onConf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, onArm.Close(ctx)) }()
 

@@ -97,4 +97,5 @@ than backing up, so a rate the bus cannot sustain degrades silently to the rate 
 - Gripper mirroring requires both grippers to report `PercentOpenSupported` (a gripper module with `SetPercentOpen`/`PercentOpen` and viam-server >= 1.19); otherwise the service fails to construct, naming the gripper.
 - The mirror maps between each gripper's own Grab/Open set points: `PercentOpen` is clamped to [0, 1], so with default set points the follower tops out at the open set point (95% by default). Running `calibrate_positions` on either gripper rescales the mirror.
 - To use without gripper mirroring, omit both `leader_gripper` and `follower_gripper`.
+- `leader_arm` and `leader_gripper` may both name the same [`robot`](robot.md) resource (likewise for the follower).
 

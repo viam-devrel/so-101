@@ -32,7 +32,7 @@ const (
 func init() {
 	resource.RegisterComponent(gripper.API, SO101SimulatedGripperModel,
 		resource.Registration[gripper.Gripper, *SO101SimulatedGripperConfig]{
-			Constructor: newSimulatedSO101Gripper,
+			Constructor: NewGripper,
 		},
 	)
 }
@@ -87,7 +87,7 @@ type simulatedSO101Gripper struct {
 	lastUpdated time.Time
 }
 
-func newSimulatedSO101Gripper(
+func NewGripper(
 	ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger,
 ) (gripper.Gripper, error) {
 	conf, err := resource.NativeConfig[*SO101SimulatedGripperConfig](rawConf)
@@ -301,7 +301,8 @@ func (g *simulatedSO101Gripper) Kinematics(ctx context.Context) (referenceframe.
 }
 
 func (g *simulatedSO101Gripper) CurrentInputs(ctx context.Context) ([]referenceframe.Input, error) {
-	return nil, errors.ErrUnsupported
+	// The gripper model is 0-DoF.
+	return []referenceframe.Input{}, nil
 }
 
 func (g *simulatedSO101Gripper) GoToInputs(ctx context.Context, inputs ...[]referenceframe.Input) error {

@@ -577,7 +577,8 @@ func (g *so101Gripper) Close(ctx context.Context) error {
 }
 
 func (g *so101Gripper) CurrentInputs(ctx context.Context) ([]referenceframe.Input, error) {
-	return nil, errors.ErrUnsupported
+	// The gripper model is 0-DoF.
+	return []referenceframe.Input{}, nil
 }
 
 func (g *so101Gripper) GoToInputs(ctx context.Context, inputs ...[]referenceframe.Input) error {
@@ -592,4 +593,9 @@ func (g *so101Gripper) Kinematics(ctx context.Context) (referenceframe.Model, er
 
 func (g *so101Gripper) IsHoldingSomething(ctx context.Context, extra map[string]interface{}) (gripper.HoldingStatus, error) {
 	return gripper.HoldingStatus{}, nil
+}
+
+// NewGripper builds the hardware gripper; used by devrel:so101:robot.
+func NewGripper(ctx context.Context, deps resource.Dependencies, conf resource.Config, logger logging.Logger) (gripper.Gripper, error) {
+	return newSO101Gripper(ctx, deps, conf, logger)
 }

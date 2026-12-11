@@ -19,12 +19,13 @@ You'll need to follow some prerequisite steps before using this module.
 
 ## Documentation
 
-This module ships seven models, split into focused per-model docs:
+This module ships nine models, split into focused per-model docs:
 
 - [`devrel:so101:arm`](docs/arm.md) — the hardware arm component
 - [`devrel:so101:simulated`](docs/simulated.md) — hardware-free simulated arm
 - [`devrel:so101:gripper`](docs/gripper.md) — the hardware gripper component
 - [`devrel:so101:simulated-gripper`](docs/simulated.md) — hardware-free simulated gripper
+- [`devrel:so101:robot` / `simulated-robot`](docs/robot.md) — arm + gripper as one composite resource
 - [`devrel:so101:calibration`](docs/calibration.md) — the calibration sensor workflow
 - [`devrel:so101:discovery`](docs/discovery.md) — the auto-discovery service
 - [`devrel:so101:teleop`](docs/teleop.md) — leader/follower teleoperation service

@@ -67,7 +67,7 @@ func TestSimulatedArmMoveToPositionRequiresMotionService(t *testing.T) {
 
 // simArmWithTolerances builds a simulated arm through the REAL constructor (nil deps, as
 // simulated_test.go's newTestSimArm does; simulated clock off so no goroutine starts), so
-// a test can observe what newSimulatedSO101 itself resolves into goalCloud.
+// a test can observe what NewArm itself resolves into goalCloud.
 func simArmWithTolerances(t *testing.T, tolDeg, posTolMM float64) *simulatedSO101 {
 	t.Helper()
 	simulateTime := false
@@ -82,7 +82,7 @@ func simArmWithTolerances(t *testing.T, tolDeg, posTolMM float64) *simulatedSO10
 		},
 	}
 	// deps is nil: resolving goalCloud does not need the motion service.
-	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	return a.(*simulatedSO101)
 }
