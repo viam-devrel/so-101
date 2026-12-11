@@ -2,7 +2,7 @@
 
 # Models devrel:so101:robot and devrel:so101:simulated-robot
 
-These models serve the whole SO-101 as **one resource** that is both an `arm` and a `gripper`. The arm and gripper keep their usual behavior, but their kinematics run through the gripper to its TCP: `EndPosition` and `MoveToPosition` are at the point between the jaw tips (follower: +99.9 mm along the `tool` frame's +Z; leader: the `tool` frame itself), so you no longer need a separate `frame` offset for the gripper.
+These models serve the whole SO-101 as **one resource** that is both an `arm` and a `gripper`. The arm and gripper keep their usual behavior, but their kinematics run through the gripper to its TCP: `EndPosition` and `MoveToPosition` are at the point between the jaw tips (follower: `(6.835, 0, 99.9)` mm from the `tool` frame, a pure translation so +Z stays the approach axis; leader: the `tool` frame itself), so you no longer need a separate `frame` offset for the gripper.
 
 `devrel:so101:robot` drives the hardware, and `devrel:so101:simulated-robot` needs no hardware. Each is built from the existing [arm](arm.md) and [gripper](gripper.md) (or [simulated](simulated.md)) models, so their behavior, DoCommands, and calibration are the same.
 
@@ -14,7 +14,7 @@ Hardware:
 
 ```json
 {
-  "port": "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5A46083391-if00"
+  "port": "/dev/ttyUSB0"
 }
 ```
 
@@ -24,7 +24,7 @@ Simulated (every attribute is optional):
 {}
 ```
 
-In the machine config, add the resource with the `arm` API and the model `devrel:so101:robot` (or `devrel:so101:simulated-robot`). It is then available under the same name as both an arm and a gripper.
+In the machine config, add the resource with the `arm` API and the model `devrel:so101:robot` (or `devrel:so101:simulated-robot`). It is then available under the same name as both an arm and a gripper. Configuring it under the `gripper` API works too.
 
 ## Attributes
 
@@ -43,10 +43,10 @@ The frame system contains `<name>`, `<name>:tool`, and `<name>:tcp`. `<name>` re
 
 ## Teleop
 
-Set `leader_arm` and `leader_gripper` to the same robot name (likewise for the follower). A leader `robot` must have no `frame`, or rdk's teleop drives it stiff. See [teleop](teleop.md).
+Set `leader_arm` and `leader_gripper` to the same robot name (likewise for the follower). A leader `robot` must have no `frame`: rdk's builtin motion-service teleop executor (for example `viam:teleop`, not this module's `devrel:so101:teleop`) commands every framed arm, which drives the leader stiff. See [teleop](teleop.md).
 
 ## Limitations
 
 - The 3D viewer shows the jaw frozen closed, because the gripper's collision meshes are part of the arm model. `Geometries()` on the gripper side is empty.
 - The [calibration sensor](calibration.md) stays a separate entry on the same port.
-- Reconfiguring the robot closes and reopens the serial port, like any sole holder of the port.
+- Reconfiguring the robot closes and reopens the serial port, when it is the port's only holder.

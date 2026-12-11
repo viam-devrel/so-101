@@ -649,4 +649,13 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   behaviour and is now lossy: `EndPosition` for a joint drooped past its limit reports the pose
   AT the limit where an unclamped `Transform` would be correct. `oob_test.go` now pins only that
   clamp; removing it is a deliberate small follow-up, not an accident to guard against.
-- **`devrel:so101:robot` relies on rdk's frame-owner rule:** the first kinematic sub in sorted API order (`arm`) owns a composite's frame, so the arm's model carries the gripper (`geometry.WithGripper`, via the `json:"-"` `MountedGripper` field) and the gripper sub's `Kinematics()` is ignored. The gripper sub serves no `Geometries()` (`noGeometryGripper`) because the arm model already has its meshes, posed in `tool` coordinates while `<name>` resolves to `tcp`. The composite constructor's close-on-gripper-failure is untested on hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring (`Arm: conf.Name`, the `arm.Named(conf.Name)` deps key, `MountedGripper` on the arm config copy) and `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting them leaves the suite green.
+- **`devrel:so101:robot` relies on rdk's frame-owner rule:** the first kinematic sub in sorted
+  API order (`arm`) owns a composite's frame, so the arm's model carries the gripper
+  (`geometry.WithGripper`, via the `json:"-"` `MountedGripper` field) and the gripper sub's
+  `Kinematics()` is ignored. The gripper sub serves no `Geometries()` (`noGeometryGripper`)
+  because the arm model already has its meshes, posed in `tool` coordinates while `<name>`
+  resolves to `tcp`. The composite constructor's close-on-gripper-failure is untested on
+  hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring (`Arm:
+  conf.Name`, the `arm.Named(conf.Name)` deps key, `MountedGripper` on the arm config copy) and
+  `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting them
+  leaves the suite green.
