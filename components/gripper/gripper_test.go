@@ -485,6 +485,10 @@ func TestGripperPercentOpenMapsOntoOpenClosedRange(t *testing.T) {
 
 	assert.Error(t, g.SetPercentOpen(ctx, 1.5, nil))
 
+	require.NoError(t, g.SetPercentOpen(ctx, 0.25, map[string]interface{}{"wait": false}))
+	issued := fa.issued()
+	assert.Equal(t, servocmd.CmdServoMove, issued[len(issued)-1], "wait:false must not wait for the jaw")
+
 	for _, c := range []struct{ servoPct, want float64 }{{10, 0}, {30, 0.25}, {90, 1}, {100, 1}, {0, 0}} {
 		fa.percent = c.servoPct
 		got, err := g.PercentOpen(ctx, nil)

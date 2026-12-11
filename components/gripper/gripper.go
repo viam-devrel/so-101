@@ -326,7 +326,7 @@ func (g *so101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, 
 	defer g.isMoving.Store(false)
 
 	target := g.closedPosition + percentOpen*(g.openPosition-g.closedPosition)
-	if err := g.moveToPercent(ctx, target, true); err != nil {
+	if err := g.moveToPercent(ctx, target, servocmd.WaitArg(extra)); err != nil {
 		return fmt.Errorf("failed to set gripper opening: %w", err)
 	}
 	return nil

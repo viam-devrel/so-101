@@ -166,6 +166,11 @@ func TestSimulatedGripperPercentOpen(t *testing.T) {
 
 	assert.Error(t, g.SetPercentOpen(ctx, -0.1, nil))
 
+	require.NoError(t, g.SetPercentOpen(ctx, 1, map[string]interface{}{"wait": false}))
+	got, err = g.PercentOpen(ctx, nil)
+	require.NoError(t, err)
+	assert.Less(t, got, 1.0, "wait:false returns before the jaw arrives")
+
 	props, err := g.Properties(ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, props.PercentOpenSupported)

@@ -33,7 +33,7 @@ Where `arm-1` is the name of your `devrel:so101:arm` component. Configure the ar
 
 `SetPercentOpen` / `PercentOpen` (`get_percent_open` in other SDKs) use a 0.0 (closed) to 1.0
 (open) scale mapped linearly onto the `Grab`/`Open` set points (see
-[Calibrate Positions](#calibrate-positions)). `SetPercentOpen` blocks until the jaw settles;
+[Calibrate Positions](#calibrate-positions)). `SetPercentOpen` blocks until the jaw settles unless `extra` has `"wait": false`;
 `PercentOpen` is clamped to `[0, 1]`. Requires viam-server >= 1.19.0.
 
 ## DoCommand
