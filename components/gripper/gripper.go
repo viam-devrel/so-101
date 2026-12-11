@@ -414,8 +414,7 @@ func (g *so101Gripper) Status(ctx context.Context) (map[string]interface{}, erro
 }
 
 // gripperSetPositionPercent resolves a set_position target percentage from either
-// "percentage" (the key documented in the README and used by the simulated gripper
-// and the teleop service) or "position_percentage" (the key get_position returns,
+// "percentage" (the key documented in the README and used by the simulated gripper) or "position_percentage" (the key get_position returns,
 // kept so a single-key get/set round-trip — e.g. arm-recorder — still works).
 // "percentage" takes precedence when both are supplied.
 func gripperSetPositionPercent(cmd map[string]interface{}) (float64, bool) {

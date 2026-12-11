@@ -439,6 +439,9 @@ func (h *ControllerHandle) Stop(ctx context.Context) error {
 	})
 }
 
+// MoveStartGrace is how long WaitForServosToStop waits before its first Moving read.
+const MoveStartGrace = 10 * time.Millisecond
+
 // WaitForServosToStop polls only the given servos' Moving register until all report
 // stopped, ctx is cancelled, or timeoutMs elapses (best-effort: on timeout it logs a
 // warning and returns nil, so a still-settling servo doesn't fail an otherwise-complete
@@ -447,9 +450,6 @@ func (h *ControllerHandle) Stop(ctx context.Context) error {
 // Scoped to the requested servos so an in-flight gripper move on the shared bus cannot block
 // an arm move's completion wait. Each poll goes through AnyServoMoving: one SyncRead of the
 // Moving register instead of a read per servo.
-// MoveStartGrace is how long WaitForServosToStop waits before its first Moving read.
-const MoveStartGrace = 10 * time.Millisecond
-
 func (h *ControllerHandle) WaitForServosToStop(ctx context.Context, servoIDs []int, timeoutMs int) error {
 	sess := h.entry.session.Load()
 	if sess == nil {
