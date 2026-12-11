@@ -12,6 +12,7 @@ import (
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/utils"
 
+	"so_arm/internal/controller"
 	"so_arm/internal/servo"
 )
 
@@ -88,7 +89,8 @@ func TestWaypointDwellWaitsOnlyAsLongAsTheArmStillNeeds(t *testing.T) {
 	started := time.Now()
 	require.NoError(t, s.MoveThroughJointPositions(context.Background(),
 		[][]referenceframe.Input{w0, w1}, nil, nil))
-	elapsed := time.Since(started)
+	// The last waypoint's blocking WaitForServosToStop adds its fixed grace; only the dwell counts.
+	elapsed := time.Since(started) - controller.MoveStartGrace
 
 	// 0.2 deg at 50 deg/s is 4ms, so the wait must be well under a full 10ms tick. A fixed
 	// ticker would have taken at least one.
