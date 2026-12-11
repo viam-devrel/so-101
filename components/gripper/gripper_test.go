@@ -544,3 +544,10 @@ func TestGripperCalibratePositionsRejectsEqualSetPoints(t *testing.T) {
 	assert.Equal(t, 95.0, res["open_position"])
 	assert.Equal(t, 0.0, res["closed_position"])
 }
+
+func TestGripperCurrentInputsIsEmptyForZeroDoF(t *testing.T) {
+	g := newTestGripper(t, newFakeServoArm())
+	in, err := g.CurrentInputs(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, in)
+}

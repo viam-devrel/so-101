@@ -175,3 +175,11 @@ func TestSimulatedGripperPercentOpen(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, props.PercentOpenSupported)
 }
+
+func TestGripperCurrentInputsIsEmptyForZeroDoF(t *testing.T) {
+	g := newTestSimGripper(t, geometry.FollowerGripper, geometry.LowDetail)
+	defer g.Close(context.Background())
+	in, err := g.CurrentInputs(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, in)
+}

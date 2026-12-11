@@ -577,7 +577,8 @@ func (g *so101Gripper) Close(ctx context.Context) error {
 }
 
 func (g *so101Gripper) CurrentInputs(ctx context.Context) ([]referenceframe.Input, error) {
-	return nil, errors.ErrUnsupported
+	// The gripper model is 0-DoF.
+	return []referenceframe.Input{}, nil
 }
 
 func (g *so101Gripper) GoToInputs(ctx context.Context, inputs ...[]referenceframe.Input) error {
