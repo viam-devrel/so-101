@@ -546,3 +546,8 @@ func (s *simulatedSO101) Close(ctx context.Context) error {
 	s.workers.Wait()
 	return nil
 }
+
+// NewArm builds the simulated arm; used by devrel:so101:simulated-robot.
+func NewArm(ctx context.Context, deps resource.Dependencies, conf resource.Config, logger logging.Logger) (arm.Arm, error) {
+	return newSimulatedSO101(ctx, deps, conf, logger)
+}

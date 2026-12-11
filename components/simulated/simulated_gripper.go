@@ -317,3 +317,8 @@ func (g *simulatedSO101Gripper) Close(ctx context.Context) error {
 	g.workers.Wait()
 	return nil
 }
+
+// NewGripper builds the simulated gripper; used by devrel:so101:simulated-robot.
+func NewGripper(ctx context.Context, deps resource.Dependencies, conf resource.Config, logger logging.Logger) (gripper.Gripper, error) {
+	return newSimulatedSO101Gripper(ctx, deps, conf, logger)
+}
