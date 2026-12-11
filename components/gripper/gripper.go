@@ -83,13 +83,13 @@ type so101Gripper struct {
 	ops servocmd.ServoOps
 	// status answers controller_status (the arm's DoCommand).
 	status func(context.Context, map[string]interface{}) (map[string]interface{}, error)
-	// remoteArm: IsMoving falls back to the intent flag when servo_moving fails (older modules).
-	remoteArm   bool
-	logger      logging.Logger
-	gripperType string
-	meshDetail  string
-	servoID     int
-	model       referenceframe.Model
+	// viaDoCommand: IsMoving falls back to the intent flag when servo_moving fails (older modules).
+	viaDoCommand bool
+	logger       logging.Logger
+	gripperType  string
+	meshDetail   string
+	servoID      int
+	model        referenceframe.Model
 
 	mu       sync.Mutex
 	isMoving atomic.Bool
@@ -139,12 +139,8 @@ func newSO101Gripper(ctx context.Context, deps resource.Dependencies, conf resou
 		return nil, err
 	}
 
-	g, err := newGripper(ctx, conf.ResourceName(), cfg.GripperType, cfg.MeshDetail, cfg.ServoID,
+	return newGripper(ctx, conf.ResourceName(), cfg.GripperType, cfg.MeshDetail, cfg.ServoID,
 		servocmd.Client{Do: armDep.DoCommand}, armDep.DoCommand, true, logger)
-	if err != nil {
-		return nil, err // not a typed-nil *so101Gripper
-	}
-	return g, nil
 }
 
 // NewGripperOnBus builds the gripper on servo 6 of an arm's bus handle (devrel:so101:robot).
@@ -153,18 +149,14 @@ func NewGripperOnBus(
 	ctx context.Context, name resource.Name, gripperType, meshDetail string, ops servocmd.ServoOps,
 	status func(context.Context, map[string]interface{}) (map[string]interface{}, error), logger logging.Logger,
 ) (gripper.Gripper, error) {
-	g, err := newGripper(ctx, name, gripperType, meshDetail, 6, ops, status, false, logger)
-	if err != nil {
-		return nil, err
-	}
-	return g, nil
+	return newGripper(ctx, name, gripperType, meshDetail, 6, ops, status, false, logger)
 }
 
 func newGripper(
 	ctx context.Context, name resource.Name, gripperType, meshDetail string, servoID int, ops servocmd.ServoOps,
-	status func(context.Context, map[string]interface{}) (map[string]interface{}, error), remoteArm bool,
+	status func(context.Context, map[string]interface{}) (map[string]interface{}, error), viaDoCommand bool,
 	logger logging.Logger,
-) (*so101Gripper, error) {
+) (gripper.Gripper, error) {
 	if gripperType == "" {
 		gripperType = geometry.FollowerGripper
 	}
@@ -183,7 +175,7 @@ func newGripper(
 		logger:         logger,
 		ops:            ops,
 		status:         status,
-		remoteArm:      remoteArm,
+		viaDoCommand:   viaDoCommand,
 		gripperType:    gripperType,
 		meshDetail:     meshDetail,
 		servoID:        servoID,
@@ -385,7 +377,7 @@ func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
 
 	moving, _, err := g.ops.AnyServoMoving(ctx, []int{g.servoID})
 	if err != nil {
-		if !g.remoteArm {
+		if !g.viaDoCommand {
 			return false, err
 		}
 		// An older remote arm module may lack servo_moving; fall back to the intent flag

@@ -658,7 +658,8 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   because the arm model already has its meshes, posed in `tool` coordinates while `<name>`
   resolves to `tcp`. The composite constructor's close-on-gripper-failure is untested on
   hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring
-  (the `ServoOps()` type assertion and `NewGripperOnBus` call, `MountedGripper` on the arm config
+  (the `ServoOps()` type assertion, the `NewGripperOnBus` call, `MountedGripper` on the arm config
   copy) and `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting
-  them leaves the suite green. The composite's gripper borrows the arm's handle and takes no
-  reference, so `controller_status` `ref_count` is 1.
+  them leaves the suite green (`ServoOps()` itself is pinned by `TestArmExposesItsBusHandle`).
+  The composite's gripper borrows the arm's handle and takes no reference, so it adds nothing
+  to `controller_status`'s `ref_count`.

@@ -181,7 +181,7 @@ func TestGripperConstructorResolvesArmDependency(t *testing.T) {
 
 	assert.Equal(t, 6, g.servoID)
 	assert.IsType(t, servocmd.Client{}, g.ops, "standalone gripper drives its servo over the arm's DoCommand")
-	assert.True(t, g.remoteArm)
+	assert.True(t, g.viaDoCommand)
 }
 
 // A misconfigured arm reference should fail at construction, not at the first move.
