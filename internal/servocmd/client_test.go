@@ -48,10 +48,10 @@ func TestClientRoundTripsEveryOp(t *testing.T) {
 			ops := &testfake.FakeServoOps{Percent: 42.5, Raw: 1900, Moving: true}
 			c := clientOver(ops, wire)
 
-			require.NoError(t, c.MoveServoPercent(ctx, 6, 95, 0))
+			require.NoError(t, c.MoveServoPercent(ctx, 6, 95, 300))
 			assert.Equal(t, 6, ops.MovedID)
 			assert.Equal(t, 95.0, ops.MovedPercent)
-			assert.Zero(t, ops.MovedSpeed)
+			assert.Equal(t, 300, ops.MovedSpeed)
 
 			require.NoError(t, c.MoveServoRaw(ctx, 6, 1834))
 			assert.Equal(t, 1834, ops.MovedRaw)

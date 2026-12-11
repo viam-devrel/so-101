@@ -11,8 +11,8 @@ import (
 	"github.com/hipsterbrown/feetech-servo/feetech"
 )
 
-// The servo_* DoCommand family. The gripper owns no serial connection: it drives its servo
-// by sending these to the arm component it depends on. Both sides live in this package, so
+// The servo_* DoCommand family. The standalone gripper owns no serial connection: it drives
+// its servo by sending these to the arm component it depends on. Both sides live in this package, so
 // the command names are shared constants rather than loose strings -- but they are still
 // wire-compatible, so the arm may be a remote.
 const (
