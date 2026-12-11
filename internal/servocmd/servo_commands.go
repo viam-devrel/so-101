@@ -1,6 +1,6 @@
-// Package servocmd implements the servo_* DoCommand protocol: the gripper owns no serial
-// connection, so it drives its servo by sending these commands to the arm component it
-// depends on.
+// Package servocmd implements the servo_* DoCommand protocol, which lets a standalone gripper
+// drive its servo through an arm component it depends on (possibly remote): HandleServoCommand
+// is the arm side, Client the gripper side.
 package servocmd
 
 import (
