@@ -174,12 +174,14 @@ func newTestGripper(t *testing.T, fa *fakeServoArm) *so101Gripper {
 	return g.(*so101Gripper)
 }
 
+// The standalone gripper reaches the arm only through servocmd.Client over its DoCommand.
 func TestGripperConstructorResolvesArmDependency(t *testing.T) {
 	fa := newFakeServoArm()
 	g := newTestGripper(t, fa)
 
 	assert.Equal(t, 6, g.servoID)
-	assert.Same(t, fa, g.arm, "gripper must hold the arm dependency itself")
+	assert.IsType(t, servocmd.Client{}, g.ops, "standalone gripper drives its servo over the arm's DoCommand")
+	assert.True(t, g.viaDoCommand)
 }
 
 // A misconfigured arm reference should fail at construction, not at the first move.
@@ -560,4 +562,56 @@ func TestGripperCurrentInputsIsEmptyForZeroDoF(t *testing.T) {
 	in, err := g.CurrentInputs(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, in)
+}
+
+func newTestBusGripper(t *testing.T, gripperType string, ops *testfake.FakeServoOps) *so101Gripper {
+	t.Helper()
+	status := func(context.Context, map[string]any) (map[string]any, error) {
+		return map[string]any{"ref_count": 1, "has_controller": true, "config": "cfg", "arm_servo_ids": []int{1, 2, 3, 4, 5}}, nil
+	}
+	g, err := NewGripperOnBus(context.Background(), gripper.Named("robot"), gripperType, geometry.LowDetail,
+		ops, status, logging.NewTestLogger(t))
+	require.NoError(t, err)
+	return g.(*so101Gripper)
+}
+
+func TestGripperOnBusDrivesServoSixDirectly(t *testing.T) {
+	ops := &testfake.FakeServoOps{}
+	g := newTestBusGripper(t, geometry.FollowerGripper, ops)
+
+	require.NoError(t, g.Open(context.Background(), nil))
+	assert.Equal(t, 6, ops.MovedID)
+	assert.Equal(t, 95.0, ops.MovedPercent)
+	assert.Equal(t, []int{6}, ops.WaitedIDs)
+	assert.Equal(t, gripperSettleTimeoutMs, ops.WaitedMs)
+
+	_, err := g.DoCommand(context.Background(), map[string]any{"command": "set_position", "servo_position": 1834.0})
+	require.NoError(t, err)
+	assert.Equal(t, 1834, ops.MovedRaw)
+
+	require.NoError(t, g.Stop(context.Background(), nil))
+	assert.Equal(t, 6, ops.StoppedID)
+}
+
+func TestGripperOnBusLeaderReleasesTriggerTorque(t *testing.T) {
+	ops := &testfake.FakeServoOps{}
+	newTestBusGripper(t, geometry.LeaderGripper, ops)
+	enabled, set := ops.Torque[6]
+	assert.True(t, set)
+	assert.False(t, enabled)
+}
+
+// On a local bus a failed read is real; the intent-flag fallback is for older remote arms.
+func TestGripperOnBusIsMovingReturnsReadError(t *testing.T) {
+	ops := &testfake.FakeServoOps{MovingErr: errors.New("bus timeout")}
+	g := newTestBusGripper(t, geometry.FollowerGripper, ops)
+	_, err := g.IsMoving(context.Background())
+	require.Error(t, err)
+}
+
+func TestGripperOnBusControllerStatusUsesStatusFunc(t *testing.T) {
+	g := newTestBusGripper(t, geometry.FollowerGripper, &testfake.FakeServoOps{})
+	res, err := g.DoCommand(context.Background(), map[string]any{"command": "controller_status"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"servo_id": 6, "ref_count": 1, "has_controller": true, "config": "cfg"}, res)
 }

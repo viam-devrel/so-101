@@ -16,6 +16,7 @@ import (
 	so101gripper "so_arm/components/gripper"
 	"so_arm/components/simulated"
 	"so_arm/internal/geometry"
+	"so_arm/internal/servocmd"
 )
 
 var (
@@ -91,9 +92,11 @@ func newRobot(ctx context.Context, deps resource.Dependencies, conf resource.Con
 	if err != nil {
 		return nil, err
 	}
-	gConf := conf
-	gConf.ConvertedAttributes = &so101gripper.SO101GripperConfig{Arm: conf.Name, GripperType: m.Type, MeshDetail: m.MeshDetail}
-	g, err := so101gripper.NewGripper(ctx, resource.Dependencies{arm.Named(conf.Name): a}, gConf, logger)
+	bus, ok := a.(interface{ ServoOps() servocmd.ServoOps })
+	if !ok {
+		return compose(ctx, a, nil, errors.New("arm does not expose its servo bus"))
+	}
+	g, err := so101gripper.NewGripperOnBus(ctx, conf.ResourceName(), m.Type, m.MeshDetail, bus.ServoOps(), a.DoCommand, logger)
 	return compose(ctx, a, g, err)
 }
 
