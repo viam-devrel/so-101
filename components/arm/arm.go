@@ -37,6 +37,9 @@ func init() {
 }
 
 type SO101ArmConfig struct {
+	// MountedGripper, set only by devrel:so101:robot, extends the model through the gripper to its TCP.
+	MountedGripper *geometry.MountedGripper `json:"-"`
+
 	Port     string `json:"port,omitempty"`
 	Baudrate int    `json:"baudrate,omitempty"`
 
@@ -323,6 +326,9 @@ func NewSO101(ctx context.Context, deps resource.Dependencies, name resource.Nam
 		// Report the calibrated range, the same one clampPositions enforces, not so101.json's.
 		model, err = geometry.WithJointLimits(model, calibratedJointLimitsDeg(ctrl.GetCalibration(), conf.ServoIDs), name.Name)
 	}
+	if err == nil && conf.MountedGripper != nil {
+		model, err = geometry.WithGripper(model, *conf.MountedGripper, name.Name)
+	}
 	if err != nil {
 		ctrl.Release() // Clean up on error
 		return nil, fmt.Errorf("failed to create kinematic model: %w", err)
@@ -375,6 +381,7 @@ func NewSO101(ctx context.Context, deps resource.Dependencies, name resource.Nam
 
 	// Initialize and verify servo connections
 	if err := arm.initializeServos(); err != nil {
+		cancelFunc()
 		ctrl.Release() // Clean up on error
 		return nil, fmt.Errorf("failed to initialize servos: %w", err)
 	}

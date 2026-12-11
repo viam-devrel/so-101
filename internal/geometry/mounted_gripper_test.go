@@ -1,6 +1,7 @@
 package geometry
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,8 +44,17 @@ func TestWithGripperEndsAtGripperTCP(t *testing.T) {
 
 // viam-server rebuilds the model from OriginalFile bytes; the gripper links must survive that.
 func TestWithGripperSurvivesSerialization(t *testing.T) {
-	arm, err := ArmModelJSON("robot")
-	require.NoError(t, err)
+	t.Setenv("VIAM_MODULE_ROOT", testfake.RepoRoot())
+	for _, useURDF := range []bool{false, true} {
+		t.Run(fmt.Sprintf("urdf=%v", useURDF), func(t *testing.T) {
+			arm, err := ArmModel(useURDF, nil, false, "robot")
+			require.NoError(t, err)
+			testSerialization(t, arm)
+		})
+	}
+}
+
+func testSerialization(t *testing.T, arm referenceframe.Model) {
 	merged, err := WithGripper(arm, MountedGripper{Type: FollowerGripper, MeshDetail: LowDetail}, "robot")
 	require.NoError(t, err)
 
@@ -61,8 +71,17 @@ func TestWithGripperSurvivesSerialization(t *testing.T) {
 }
 
 func TestGripperLinkIDsDoNotCollideWithArm(t *testing.T) {
-	arm, err := ArmModelJSON("robot")
-	require.NoError(t, err)
+	t.Setenv("VIAM_MODULE_ROOT", testfake.RepoRoot())
+	for _, useURDF := range []bool{false, true} {
+		t.Run(fmt.Sprintf("urdf=%v", useURDF), func(t *testing.T) {
+			arm, err := ArmModel(useURDF, nil, false, "robot")
+			require.NoError(t, err)
+			testLinkIDs(t, arm)
+		})
+	}
+}
+
+func testLinkIDs(t *testing.T, arm referenceframe.Model) {
 	armIDs := map[string]bool{}
 	for _, l := range arm.(*referenceframe.SimpleModel).ModelConfig().Links {
 		armIDs[l.ID] = true

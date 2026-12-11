@@ -48,6 +48,9 @@ func init() {
 // joint motion in software, which makes it useful for testing configs, motion plans, and
 // the 3D scene viewer without a physical robot.
 type SO101SimulatedArmConfig struct {
+	// MountedGripper, set only by devrel:so101:robot, extends the model through the gripper to its TCP.
+	MountedGripper *geometry.MountedGripper `json:"-"`
+
 	// SpeedDegsPerSec is how fast each joint travels toward its target, in degrees per
 	// second. Defaults to defaultSimSpeedDegsPerSec when unset.
 	SpeedDegsPerSec float64 `json:"speed_degs_per_sec,omitempty"`
@@ -191,6 +194,11 @@ func newSimulatedSO101(
 	model, err := geometry.ArmModel(conf.UseURDF, conf.MeshDecimationRatios, conf.VisualizeEEFrame, rawConf.Name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kinematic model: %w", err)
+	}
+	if conf.MountedGripper != nil {
+		if model, err = geometry.WithGripper(model, *conf.MountedGripper, rawConf.Name); err != nil {
+			return nil, fmt.Errorf("failed to mount gripper on kinematic model: %w", err)
+		}
 	}
 
 	speedDegsPerSec := conf.SpeedDegsPerSec

@@ -12,7 +12,9 @@ import (
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
+	"go.viam.com/rdk/spatialmath"
 
+	"so_arm/internal/geometry"
 	"so_arm/internal/servo"
 	"so_arm/internal/testfake"
 )
@@ -447,4 +449,26 @@ func TestSimulatedStreamedStopEndsTheStream(t *testing.T) {
 	target := append([]float64(nil), sim.operation.targetInputs...)
 	sim.mu.Unlock()
 	assert.InDelta(t, 0.1, target[0], 1e-9)
+}
+
+func TestSimulatedArmWithMountedGripperEndsAtTCP(t *testing.T) {
+	t.Setenv("VIAM_MODULE_ROOT", testfake.RepoRoot())
+	conf := resource.Config{
+		Name: "robot", API: arm.API, Model: SO101SimulatedModel,
+		ConvertedAttributes: &SO101SimulatedArmConfig{
+			MountedGripper: &geometry.MountedGripper{Type: geometry.FollowerGripper, MeshDetail: geometry.LowDetail},
+		},
+	}
+	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
+	require.NoError(t, err)
+	defer a.Close(context.Background())
+
+	bare, err := geometry.ArmModelJSON("robot")
+	require.NoError(t, err)
+	tool, err := bare.Transform(make([]referenceframe.Input, 5))
+	require.NoError(t, err)
+
+	got, err := a.EndPosition(context.Background(), nil)
+	require.NoError(t, err)
+	assert.True(t, spatialmath.PoseAlmostEqualEps(spatialmath.Compose(tool, geometry.GripperTCPPose), got, 1e-6))
 }
