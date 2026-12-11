@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/golang/geo/r3"
 	commonpb "go.viam.com/api/common/v1"
@@ -138,44 +139,66 @@ const gripperTCPFrame = "tcp"
 // transmits as UNSPECIFIED (see TestGripperModelSurvivesSerialization). SVA JSON carries the
 // meshes across the boundary in GeometryConfig.MeshData.
 func BuildGripperModel(gripperType, meshDetail, name string) (referenceframe.Model, error) {
+	links, err := gripperLinks(gripperType, meshDetail, referenceframe.World)
+	if err != nil {
+		return nil, err
+	}
+	jsonBytes, err := json.Marshal(&referenceframe.ModelConfigJSON{Name: name, KinParamType: "SVA", Links: links})
+	if err != nil {
+		return nil, fmt.Errorf("serializing the %s gripper model: %w", gripperType, err)
+	}
+	return referenceframe.UnmarshalModelJSON(jsonBytes, name)
+}
+
+// MountedGripper is a gripper carried on the end of an arm model (see WithGripper).
+type MountedGripper struct {
+	Type       string // FollowerGripper or LeaderGripper
+	MeshDetail string // LowDetail or HighDetail
+}
+
+// gripperLinks returns the gripper's mesh links chained from parent and ending at the tcp leaf.
+func gripperLinks(gripperType, meshDetail, parent string) ([]referenceframe.LinkConfig, error) {
 	meshes, err := BuildGripperMeshes(gripperType, meshDetail, GripperJointMin)
 	if err != nil {
 		return nil, err
 	}
-
-	cfg := &referenceframe.ModelConfigJSON{Name: name, KinParamType: "SVA"}
 	// Each mesh gets its own link because a link carries at most one geometry. The links are
 	// chained (SVA models must have exactly one leaf) but all have identity transforms, so the
 	// full mesh pose lives in the geometry offset and every link sits at the gripper's mount.
-	parent := referenceframe.World
+	var links []referenceframe.LinkConfig
 	for _, mesh := range meshes {
 		geomCfg, err := spatialmath.NewGeometryConfig(mesh)
 		if err != nil {
 			return nil, fmt.Errorf("converting gripper mesh %q to a geometry config: %w", mesh.Label(), err)
 		}
-		cfg.Links = append(cfg.Links, referenceframe.LinkConfig{
-			ID:       mesh.Label(),
-			Parent:   parent,
-			Geometry: geomCfg,
-		})
+		links = append(links, referenceframe.LinkConfig{ID: mesh.Label(), Parent: parent, Geometry: geomCfg})
 		parent = mesh.Label()
 	}
-
-	// The leader gripper is a hand-held trigger, not a pair of jaws, so it has no grasp point:
-	// its frame stays at the mount.
+	// The leader gripper is a hand-held trigger with no grasp point: its frame stays at the mount.
 	tcp := GripperTCPPose
 	if gripperType == LeaderGripper {
 		tcp = spatialmath.NewZeroPose()
 	}
-	cfg.Links = append(cfg.Links, referenceframe.LinkConfig{
-		ID:          gripperTCPFrame,
-		Parent:      parent,
-		Translation: tcp.Point(),
-	})
+	return append(links, referenceframe.LinkConfig{ID: gripperTCPFrame, Parent: parent, Translation: tcp.Point()}), nil
+}
 
-	jsonBytes, err := json.Marshal(cfg)
+// WithGripper appends the gripper's links under the arm's "tool" leaf, so the model ends at the
+// gripper TCP. Re-serialized to SVA JSON so the links survive the module boundary.
+func WithGripper(model referenceframe.Model, g MountedGripper, name string) (referenceframe.Model, error) {
+	sm, ok := model.(*referenceframe.SimpleModel)
+	if !ok {
+		return nil, fmt.Errorf("expected *referenceframe.SimpleModel, got %T", model)
+	}
+	links, err := gripperLinks(g.Type, g.MeshDetail, eeFrameMeshKey)
 	if err != nil {
-		return nil, fmt.Errorf("serializing the %s gripper model: %w", gripperType, err)
+		return nil, err
+	}
+	mc := *sm.ModelConfig()
+	mc.OriginalFile = nil
+	mc.Links = append(slices.Clone(mc.Links), links...)
+	jsonBytes, err := json.Marshal(&mc)
+	if err != nil {
+		return nil, fmt.Errorf("serializing model with gripper: %w", err)
 	}
 	return referenceframe.UnmarshalModelJSON(jsonBytes, name)
 }
