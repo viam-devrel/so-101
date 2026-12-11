@@ -1,6 +1,6 @@
 // Package gripper implements devrel:so101:gripper, the hardware gripper (servo 6).
-// It owns no serial connection: it drives its servo by sending servo_* DoCommands to
-// the arm component it depends on, which may be remote.
+// It owns no serial connection: standalone, it drives its servo through its arm's servo_*
+// DoCommands (the arm may be remote); inside devrel:so101:robot it shares the arm's bus handle.
 package gripper
 
 import (
@@ -79,10 +79,12 @@ type so101Gripper struct {
 	resource.AlwaysRebuild
 
 	name resource.Name
-	// arm owns the serial bus. The gripper drives its servo exclusively through this
-	// dependency's servo_* DoCommand family and holds no controller, port, or
-	// calibration state of its own.
-	arm         arm.Arm
+	// ops drives the servo: a servocmd.Client over the arm's DoCommand, or the arm's bus handle.
+	ops servocmd.ServoOps
+	// status answers controller_status (the arm's DoCommand).
+	status func(context.Context, map[string]interface{}) (map[string]interface{}, error)
+	// remoteArm: IsMoving falls back to the intent flag when servo_moving fails (older modules).
+	remoteArm   bool
 	logger      logging.Logger
 	gripperType string
 	meshDetail  string
@@ -137,28 +139,54 @@ func newSO101Gripper(ctx context.Context, deps resource.Dependencies, conf resou
 		return nil, err
 	}
 
-	gripperType := cfg.GripperType
+	g, err := newGripper(ctx, conf.ResourceName(), cfg.GripperType, cfg.MeshDetail, cfg.ServoID,
+		servocmd.Client{Do: armDep.DoCommand}, armDep.DoCommand, true, logger)
+	if err != nil {
+		return nil, err // not a typed-nil *so101Gripper
+	}
+	return g, nil
+}
+
+// NewGripperOnBus builds the gripper on servo 6 of an arm's bus handle (devrel:so101:robot).
+// The arm owns the handle; the gripper takes no reference of its own.
+func NewGripperOnBus(
+	ctx context.Context, name resource.Name, gripperType, meshDetail string, ops servocmd.ServoOps,
+	status func(context.Context, map[string]interface{}) (map[string]interface{}, error), logger logging.Logger,
+) (gripper.Gripper, error) {
+	g, err := newGripper(ctx, name, gripperType, meshDetail, 6, ops, status, false, logger)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func newGripper(
+	ctx context.Context, name resource.Name, gripperType, meshDetail string, servoID int, ops servocmd.ServoOps,
+	status func(context.Context, map[string]interface{}) (map[string]interface{}, error), remoteArm bool,
+	logger logging.Logger,
+) (*so101Gripper, error) {
 	if gripperType == "" {
 		gripperType = geometry.FollowerGripper
 	}
 
-	meshDetail := cfg.MeshDetail
 	if meshDetail == "" {
 		meshDetail = geometry.LowDetail
 	}
 
-	model, err := geometry.BuildGripperModel(gripperType, meshDetail, conf.ResourceName().ShortName())
+	model, err := geometry.BuildGripperModel(gripperType, meshDetail, name.ShortName())
 	if err != nil {
 		return nil, fmt.Errorf("failed to build gripper kinematic model: %w", err)
 	}
 
 	g := &so101Gripper{
-		name:           conf.ResourceName(),
+		name:           name,
 		logger:         logger,
-		arm:            armDep,
+		ops:            ops,
+		status:         status,
+		remoteArm:      remoteArm,
 		gripperType:    gripperType,
 		meshDetail:     meshDetail,
-		servoID:        cfg.ServoID,
+		servoID:        servoID,
 		model:          model,
 		speed:          30,
 		acceleration:   50,
@@ -167,7 +195,7 @@ func newSO101Gripper(ctx context.Context, deps resource.Dependencies, conf resou
 	}
 
 	logger.Debugf("SO-101 gripper initialized with servo ID %d, open=%.1f%%, closed=%.1f%%",
-		cfg.ServoID, g.openPosition, g.closedPosition)
+		servoID, g.openPosition, g.closedPosition)
 
 	// A leader gripper is an input device: its trigger must be free to move, but the arm's
 	// bring-up has just enabled torque on the whole bus (servo 6 included). Release it here,
@@ -180,7 +208,7 @@ func newSO101Gripper(ctx context.Context, deps resource.Dependencies, conf resou
 	// and the calibration sensor's save_calibration do not, since neither knows servo 6 is
 	// a trigger. Documented in docs/gripper.md.
 	if gripperType == geometry.LeaderGripper {
-		if _, err := g.servoDo(ctx, servocmd.CmdServoTorque, map[string]interface{}{"enable": false}); err != nil {
+		if err := g.ops.SetServoTorque(ctx, g.servoID, false); err != nil {
 			logger.Warnf("leader gripper: could not release the trigger servo's torque: %v", err)
 		}
 	}
@@ -229,42 +257,21 @@ func servoIDsFromCapabilities(res map[string]interface{}) []int {
 	}
 }
 
-// servoDo sends one servo_* command for this gripper's servo.
-func (g *so101Gripper) servoDo(
-	ctx context.Context, command string, args map[string]interface{},
-) (map[string]interface{}, error) {
-	cmd := map[string]interface{}{"command": command, "servo_id": g.servoID}
-	for k, v := range args {
-		cmd[k] = v
-	}
-	return g.arm.DoCommand(ctx, cmd)
-}
-
 // moveToPercent commands the servo. When wait is true it blocks until the servo settles.
 func (g *so101Gripper) moveToPercent(ctx context.Context, percent float64, wait bool) error {
-	if _, err := g.servoDo(ctx, servocmd.CmdServoMove,
-		map[string]interface{}{"percent": servocmd.ClampPercent(percent)}); err != nil {
+	if err := g.ops.MoveServoPercent(ctx, g.servoID, servocmd.ClampPercent(percent), 0); err != nil {
 		return err
 	}
 	if !wait {
 		return nil
 	}
-	_, err := g.servoDo(ctx, servocmd.CmdServoWaitStop,
-		map[string]interface{}{"timeout_ms": gripperSettleTimeoutMs})
-	return err
+	return g.ops.WaitForServosToStop(ctx, []int{g.servoID}, gripperSettleTimeoutMs)
 }
 
 // positionPercent reads the servo's current opening as a percentage.
 func (g *so101Gripper) positionPercent(ctx context.Context) (float64, error) {
-	res, err := g.servoDo(ctx, servocmd.CmdServoPosition, nil)
-	if err != nil {
-		return 0, err
-	}
-	pct, ok := servocmd.FloatArg(res, "percent")
-	if !ok {
-		return 0, fmt.Errorf("no position data available")
-	}
-	return pct, nil
+	pct, _, _, err := g.ops.ServoPositionPercent(ctx, g.servoID)
+	return pct, err
 }
 
 // gripperSettleTimeoutMs bounds the wait for the gripper servo to stop moving. It replaces
@@ -367,8 +374,7 @@ func (g *so101Gripper) Properties(ctx context.Context, extra map[string]interfac
 // killed any in-flight arm motion.
 func (g *so101Gripper) Stop(ctx context.Context, extra map[string]interface{}) error {
 	g.isMoving.Store(false)
-	_, err := g.servoDo(ctx, servocmd.CmdServoStop, nil)
-	return err
+	return g.ops.StopServo(ctx, g.servoID)
 }
 
 func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
@@ -377,16 +383,14 @@ func (g *so101Gripper) IsMoving(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
-	res, err := g.servoDo(ctx, servocmd.CmdServoMoving, nil)
+	moving, _, err := g.ops.AnyServoMoving(ctx, []int{g.servoID})
 	if err != nil {
-		// A remote arm may run an older module build with no servo_moving; fall back to
-		// the intent flag rather than fail a call teleop may poll repeatedly.
+		if !g.remoteArm {
+			return false, err
+		}
+		// An older remote arm module may lack servo_moving; fall back to the intent flag
+		// rather than fail a call teleop may poll repeatedly.
 		g.logger.Debugf("servo_moving failed, falling back to intent flag: %v", err)
-		return g.isMoving.Load(), nil
-	}
-	moving, ok := res["moving"].(bool)
-	if !ok {
-		g.logger.Debug("servo_moving response missing 'moving', falling back to intent flag")
 		return g.isMoving.Load(), nil
 	}
 	return moving, nil
@@ -480,7 +484,7 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		// The raw servo_position form goes to the arm as raw ticks; the arm owns the
 		// calibration needed to interpret them, so the gripper no longer converts.
 		if servoPos, ok := servocmd.FloatArg(cmd, "servo_position"); ok {
-			_, err := g.servoDo(ctx, servocmd.CmdServoMove, map[string]interface{}{"raw": int(servoPos)})
+			err := g.ops.MoveServoRaw(ctx, g.servoID, int(servoPos))
 			return map[string]interface{}{"success": err == nil}, err
 		}
 
@@ -497,15 +501,14 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		if !ok {
 			return nil, fmt.Errorf("set_torque command requires 'enable' boolean parameter")
 		}
-		if _, err := g.servoDo(ctx, servocmd.CmdServoTorque, map[string]interface{}{"enable": enable}); err != nil {
+		if err := g.ops.SetServoTorque(ctx, g.servoID, enable); err != nil {
 			return nil, err
 		}
 		return map[string]interface{}{"success": true, "enable": enable}, nil
 
 	case "controller_status":
-		// The arm owns the controller now, so forward and re-shape to this component's
-		// documented keys.
-		res, err := g.arm.DoCommand(ctx, map[string]interface{}{"command": "controller_status"})
+		// The arm owns the controller; forward and re-shape to this component's documented keys.
+		res, err := g.status(ctx, map[string]interface{}{"command": "controller_status"})
 		if err != nil {
 			return nil, err
 		}
@@ -570,8 +573,7 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 	}
 }
 
-// Close releases nothing: the gripper owns no serial connection. The arm it depends on
-// owns the bus and is torn down on its own schedule.
+// Close releases nothing: the gripper owns no serial connection or handle reference.
 func (g *so101Gripper) Close(ctx context.Context) error {
 	return nil
 }
