@@ -43,7 +43,7 @@ The frame system contains `<name>`, `<name>:tool`, and `<name>:tcp`. `<name>` re
 
 ## Teleop
 
-Set `leader_arm` and `leader_gripper` to the same robot name (likewise for the follower). A leader `robot` must have no `frame`: rdk's builtin motion-service teleop executor (for example `viam:teleop`, not this module's `devrel:so101:teleop`) commands every framed arm, which drives the leader stiff. See [teleop](teleop.md).
+Set `leader_arm` and `leader_gripper` to the same robot name (likewise for the follower). A leader `robot` must have no `frame`: rdk's builtin motion-service teleop executor (for example `viam:teleop`, not this module's `devrel:so101:teleop`) commands every framed arm, which drives the leader stiff. A leader robot also needs `"gripper_type": "leader"`: the default is follower, which would skip the trigger torque release and add a 99.9 mm TCP offset to a jawless gripper. See [teleop](teleop.md).
 
 ## Limitations
 

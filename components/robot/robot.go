@@ -122,7 +122,11 @@ func compose(ctx context.Context, a arm.Arm, g gripper.Gripper, gripperErr error
 	if gripperErr != nil {
 		return nil, errors.Join(gripperErr, a.Close(ctx))
 	}
-	return resource.Compose(arm.AsSub(a), gripper.AsSub(noGeometryGripper{g}))
+	res, err := resource.Compose(arm.AsSub(a), gripper.AsSub(noGeometryGripper{g}))
+	if err != nil {
+		return nil, errors.Join(err, a.Close(ctx), g.Close(ctx))
+	}
+	return res, nil
 }
 
 // noGeometryGripper hides the gripper's geometry: the arm model already carries its meshes.
