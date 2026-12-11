@@ -2,6 +2,7 @@ package robot
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ import (
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
+	"go.viam.com/rdk/testutils/inject"
 	"go.viam.com/rdk/utils"
 
 	"so_arm/internal/geometry"
@@ -81,4 +83,26 @@ func TestRobotConfigFlattensArmAttributes(t *testing.T) {
 func TestSimulatedRobotConfigRejectsBadMeshDetail(t *testing.T) {
 	_, _, err := (&SimulatedRobotConfig{GripperConfig: GripperConfig{MeshDetail: "ultra"}}).Validate("")
 	require.ErrorContains(t, err, "mesh_detail")
+}
+
+func TestSimulatedRobotResolvesBothAPIsWhenConfiguredAsGripper(t *testing.T) {
+	conf := resource.Config{Name: "so101", API: gripper.API, Model: SimulatedRobotModel, ConvertedAttributes: &SimulatedRobotConfig{}}
+	res, err := newSimulatedRobot(context.Background(), nil, conf, logging.NewTestLogger(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, res.Close(context.Background())) })
+	_, err = resource.AsType[arm.Arm](res)
+	require.NoError(t, err)
+	_, err = resource.AsType[gripper.Gripper](res)
+	require.NoError(t, err)
+}
+
+func TestComposeClosesArmOnceWhenGripperFails(t *testing.T) {
+	closes := 0
+	a := inject.NewArm("a")
+	a.CloseFunc = func(context.Context) error { closes++; return nil }
+	res, err := compose(context.Background(), a, nil, errors.New("boom"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "boom")
+	assert.Nil(t, res)
+	assert.Equal(t, 1, closes)
 }
