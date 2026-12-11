@@ -94,6 +94,9 @@ func (s *so101) setTorqueLimitDiag(ctx context.Context, cmd map[string]interface
 	}, nil
 }
 
+// ServoOps exposes the arm's bus handle to a gripper sharing it (devrel:so101:robot).
+func (s *so101) ServoOps() servocmd.ServoOps { return s.controller }
+
 func (s *so101) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	// The servo_* family lets a gripper on this bus drive its own servo without holding a
 	// serial connection. Routed before the arm's own commands; servocmd.HandleServoCommand

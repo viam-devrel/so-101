@@ -200,8 +200,8 @@ func newGripper(
 	// A leader gripper is an input device: its trigger must be free to move, but the arm's
 	// bring-up has just enabled torque on the whole bus (servo 6 included). Release it here,
 	// after the arm, since the gripper depends on the arm and so is built after it. Best
-	// effort: an arm that is still a remote on an older module simply does not know the
-	// command, and the gripper must still build.
+	// effort: an arm that is still a remote on an older module does not know the command,
+	// and a bus error may be transient; the gripper must still build.
 	//
 	// This holds only until something enables torque on the whole bus again. The teleop
 	// service re-releases the trigger after restoring leader torque; the arm's set_torque

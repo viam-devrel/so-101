@@ -30,8 +30,10 @@ docs/                  one file per model; README.md is an index
 ```
 
 **Dependency rule:** `internal/*` never imports `components/*` or `services/*`.
-`components/gripper` does not import `components/arm` (it reaches the arm through the
-`servocmd` DoCommand protocol, which may cross gRPC to a remote arm).
+`components/gripper` does not import `components/arm`: standalone it reaches the arm through
+the `servocmd` DoCommand protocol (`servocmd.Client`; may cross gRPC to a remote arm); inside
+`devrel:so101:robot` it gets the arm's handle as a `servocmd.ServoOps` via the arm's
+`ServoOps()` accessor.
 `components/robot` imports the arm, gripper and simulated packages (like discovery).
 `components/simulated` imports neither hardware component. `internal/servocmd` imports
 nothing else in the module — its `ServoOps` is deliberately a *structural* interface that
@@ -656,6 +658,7 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   because the arm model already has its meshes, posed in `tool` coordinates while `<name>`
   resolves to `tcp`. The composite constructor's close-on-gripper-failure is untested on
   hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring
-  (`Arm: conf.Name`, the `arm.Named(conf.Name)` deps key, `MountedGripper` on the arm config copy) and
-  `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting them
-  leaves the suite green.
+  (the `ServoOps()` type assertion and `NewGripperOnBus` call, `MountedGripper` on the arm config
+  copy) and `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting
+  them leaves the suite green. The composite's gripper borrows the arm's handle and takes no
+  reference, so `controller_status` `ref_count` is 1.
