@@ -11,7 +11,7 @@ import (
 	"so_arm/internal/testfake"
 )
 
-// TestURDFModelSurvivesSerialization is the guard for the module-boundary bug: a component ships
+// Runs both the typed and bytes paths. TestURDFModelSurvivesSerialization is the guard for the module-boundary bug: a component ships
 // its kinematics to viam-server as ModelConfig().OriginalFile.Bytes (KinematicModelToProtobuf) and
 // the server rebuilds the model from those bytes (KinematicModelFromProtobuf). The URDF model's
 // tool-frame graft and frame rename are in-memory edits to the parsed LinkConfigs; if OriginalFile
@@ -24,9 +24,24 @@ import (
 func TestURDFModelSurvivesSerialization(t *testing.T) {
 	t.Setenv("VIAM_MODULE_ROOT", testfake.RepoRoot())
 
+	for _, legacy := range []bool{false, true} {
+		name := "typed"
+		if legacy {
+			name = "bytes"
+		}
+		t.Run(name, func(t *testing.T) { urdfSerializationCase(t, legacy) })
+	}
+}
+
+// urdfSerializationCase round-trips via the typed Model (rdk >= v1.19 prefers it) or, when
+// legacy, with it stripped so only OriginalFile bytes remain (what viam-server < 1.14 reads).
+func urdfSerializationCase(t *testing.T, legacy bool) {
 	roundTrip := func(t *testing.T, m referenceframe.Model) referenceframe.Model {
 		t.Helper()
 		resp := referenceframe.KinematicModelToProtobuf(m)
+		if legacy {
+			resp.Model = nil
+		}
 		out, err := referenceframe.KinematicModelFromProtobuf("follower-sim", resp)
 		require.NoError(t, err, "server-side reconstruction from transmitted kinematics")
 		return out

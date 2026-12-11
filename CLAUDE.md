@@ -2,7 +2,7 @@
 
 `viam-devrel/so-101` — a Viam module for the LeRobot **SO-101 / SO-ARM101** robot arm
 (TheRobotStudio open hardware: 6× Feetech STS3215 servos on one serial/USB bus @ 1 Mbaud).
-Go module `so_arm`, Go 1.25, `go.viam.com/rdk v1.0.0`. It can drive either the leader or
+Go module `so_arm`, Go 1.26, `go.viam.com/rdk v1.19.0`. It can drive either the leader or
 the follower arm, or both as separate components for mirrored teleoperation.
 
 ## Layout
@@ -279,9 +279,11 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   authored as several `<collision>` sub-parts therefore keeps just one offset fragment. This
   is why `assets/urdf/so101.urdf` gives each arm link a single merged mesh.
 - **A component ships its kinematics to viam-server as `ModelConfig().OriginalFile.Bytes`**
-  (`referenceframe.KinematicModelToProtobuf`), NOT its in-memory `LinkConfig`s. So any
-  in-memory edit to a parsed model is **lost across the module gRPC boundary** — viam-server
-  rebuilds the model from the original file bytes. This is why the correct TCP/frame names
+  (`referenceframe.KinematicModelToProtobuf`), NOT its in-memory `LinkConfig`s. Since rdk
+  v1.19 it also attaches the in-memory model as a typed message that new servers prefer; older
+  servers (< 1.14) rebuild from the file bytes, so the two must stay identical and the round-trip
+  tests run both paths (`resp.Model = nil` for bytes). An in-memory edit to a parsed model that
+  skips the bytes is **lost across the module gRPC boundary** on old servers. This is why the correct TCP/frame names
   are baked into `assets/urdf/so101.urdf` itself rather than patched in `armModelURDF`: an
   in-memory graft/rename left `OriginalFile` as the raw (un-grafted) URDF, so the server used
   an EE ~98mm past so101.json's TCP and the gripper (parented to the arm) followed it — while

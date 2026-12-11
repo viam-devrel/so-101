@@ -149,18 +149,30 @@ func TestGripperModelSurvivesSerialization(t *testing.T) {
 	model, err := BuildGripperModel(FollowerGripper, LowDetail, "gripper")
 	require.NoError(t, err)
 
-	resp := referenceframe.KinematicModelToProtobuf(model)
-	transmitted, err := referenceframe.KinematicModelFromProtobuf("gripper", resp)
-	require.NoError(t, err, "server-side reconstruction from transmitted kinematics")
+	// typed: rdk >= v1.19 prefers resp.Model; bytes: Model stripped, as viam-server < 1.14 reads.
+	for _, legacy := range []bool{false, true} {
+		name := "typed"
+		if legacy {
+			name = "bytes"
+		}
+		t.Run(name, func(t *testing.T) {
+			resp := referenceframe.KinematicModelToProtobuf(model)
+			if legacy {
+				resp.Model = nil
+			}
+			transmitted, err := referenceframe.KinematicModelFromProtobuf("gripper", resp)
+			require.NoError(t, err, "server-side reconstruction from transmitted kinematics")
 
-	pose, err := transmitted.Transform(nil)
-	require.NoError(t, err)
-	assert.Lessf(t, pose.Point().Sub(GripperTCPPose.Point()).Norm(), 1e-6,
-		"transmitted model frame at %v, want TCP %v", pose.Point(), GripperTCPPose.Point())
+			pose, err := transmitted.Transform(nil)
+			require.NoError(t, err)
+			assert.Lessf(t, pose.Point().Sub(GripperTCPPose.Point()).Norm(), 1e-6,
+				"transmitted model frame at %v, want TCP %v", pose.Point(), GripperTCPPose.Point())
 
-	gif, err := transmitted.Geometries(nil)
-	require.NoError(t, err)
-	assert.Len(t, gif.Geometries(), 2, "transmitted model lost its gripper meshes")
+			gif, err := transmitted.Geometries(nil)
+			require.NoError(t, err)
+			assert.Len(t, gif.Geometries(), 2, "transmitted model lost its gripper meshes")
+		})
+	}
 }
 
 // TestGripperFrameResolvesToTCPInFrameSystem is the end-to-end contract: assembled the way
