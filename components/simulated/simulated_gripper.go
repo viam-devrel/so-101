@@ -16,6 +16,7 @@ import (
 	"go.viam.com/rdk/spatialmath"
 
 	"so_arm/internal/geometry"
+	"so_arm/internal/servocmd"
 )
 
 // SO101SimulatedGripperModel is the model triplet for the hardware-free simulated SO-101 gripper.
@@ -200,6 +201,31 @@ func (g *simulatedSO101Gripper) Open(ctx context.Context, extra map[string]inter
 // simulated gripper never actually grasps an object.
 func (g *simulatedSO101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (bool, error) {
 	return false, g.moveTo(ctx, 0)
+}
+
+// SetPercentOpen moves the jaw to percentOpen (0 closed, 1 open), interpolating over time.
+func (g *simulatedSO101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	if math.IsNaN(percentOpen) || percentOpen < 0 || percentOpen > 1 {
+		return fmt.Errorf("percent_open must be between 0.0 and 1.0, got %v", percentOpen)
+	}
+	if !servocmd.WaitArg(extra) {
+		g.mu.Lock()
+		g.targetPct = percentOpen * 100
+		g.mu.Unlock()
+		return nil
+	}
+	return g.moveTo(ctx, percentOpen*100)
+}
+
+// PercentOpen reports the jaw's current opening, 0 closed to 1 open.
+func (g *simulatedSO101Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.currentPct / 100, nil
+}
+
+func (g *simulatedSO101Gripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: true}, nil
 }
 
 // Stop halts the jaw where it currently is.

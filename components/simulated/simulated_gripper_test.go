@@ -153,3 +153,25 @@ func TestSimulatedGripperArticulates(t *testing.T) {
 		spatialmath.PoseAlmostEqual(closedGeoms[1].Pose(), openGeoms[1].Pose()),
 		"the moving part should be posed differently when open vs closed")
 }
+
+func TestSimulatedGripperPercentOpen(t *testing.T) {
+	ctx := context.Background()
+	g := newTestSimGripper(t, geometry.FollowerGripper, "")
+	defer func() { require.NoError(t, g.Close(ctx)) }()
+
+	require.NoError(t, g.SetPercentOpen(ctx, 0.25, nil))
+	got, err := g.PercentOpen(ctx, nil)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.25, got, 1e-9)
+
+	assert.Error(t, g.SetPercentOpen(ctx, -0.1, nil))
+
+	require.NoError(t, g.SetPercentOpen(ctx, 1, map[string]interface{}{"wait": false}))
+	got, err = g.PercentOpen(ctx, nil)
+	require.NoError(t, err)
+	assert.Less(t, got, 1.0, "wait:false returns before the jaw arrives")
+
+	props, err := g.Properties(ctx, nil)
+	require.NoError(t, err)
+	assert.True(t, props.PercentOpenSupported)
+}

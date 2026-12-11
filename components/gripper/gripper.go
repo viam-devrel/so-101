@@ -92,12 +92,20 @@ type so101Gripper struct {
 	mu       sync.Mutex
 	isMoving atomic.Bool
 
-	// Gripper positions in percentage, 0-100%
+	// Gripper set points in percent, 0-100. Own lock, not g.mu: PercentOpen must not wait
+	// behind a blocking Open/Grab. Go through setPoints/setSetPoints.
+	spMu           sync.RWMutex
 	openPosition   float64
 	closedPosition float64
 
 	speed        float32
 	acceleration float32
+}
+
+func (g *so101Gripper) setPoints() (open, closed float64) {
+	g.spMu.RLock()
+	defer g.spMu.RUnlock()
+	return g.openPosition, g.closedPosition
 }
 
 func init() {
@@ -272,7 +280,8 @@ func (g *so101Gripper) Open(ctx context.Context, extra map[string]interface{}) e
 
 	g.logger.Debug("Opening gripper")
 
-	if err := g.moveToPercent(ctx, g.openPosition, true); err != nil {
+	open, _ := g.setPoints()
+	if err := g.moveToPercent(ctx, open, true); err != nil {
 		return fmt.Errorf("failed to open gripper: %w", err)
 	}
 
@@ -289,7 +298,8 @@ func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (
 
 	g.logger.Debug("Attempting to grab with gripper")
 
-	if err := g.moveToPercent(ctx, g.closedPosition, true); err != nil {
+	_, closed := g.setPoints()
+	if err := g.moveToPercent(ctx, closed, true); err != nil {
 		return false, fmt.Errorf("failed to close gripper: %w", err)
 	}
 
@@ -299,7 +309,7 @@ func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (
 		return true, nil
 	}
 
-	positionDifference := currentPercent - g.closedPosition
+	positionDifference := currentPercent - closed
 	threshold := 15.0
 
 	grabbed := positionDifference > threshold
@@ -311,6 +321,45 @@ func (g *so101Gripper) Grab(ctx context.Context, extra map[string]interface{}) (
 	}
 
 	return grabbed, nil
+}
+
+// SetPercentOpen maps 0.0..1.0 linearly onto closedPosition..openPosition, the same
+// endpoints Grab and Open drive to.
+func (g *so101Gripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	if math.IsNaN(percentOpen) || percentOpen < 0 || percentOpen > 1 {
+		return fmt.Errorf("percent_open must be between 0.0 and 1.0, got %v", percentOpen)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.isMoving.Store(true)
+	defer g.isMoving.Store(false)
+
+	open, closed := g.setPoints()
+	target := closed + percentOpen*(open-closed)
+	if err := g.moveToPercent(ctx, target, servocmd.WaitArg(extra)); err != nil {
+		return fmt.Errorf("failed to set gripper opening: %w", err)
+	}
+	return nil
+}
+
+// PercentOpen is the inverse of SetPercentOpen's mapping, clamped to 0..1 since the jaw can
+// sit past either endpoint (e.g. above openPosition).
+func (g *so101Gripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	pct, err := g.positionPercent(ctx)
+	if err != nil {
+		return 0, err
+	}
+	open, closed := g.setPoints()
+	span := open - closed
+	if span == 0 {
+		return 0, fmt.Errorf("open_position and closed_position are both %.1f%%", open)
+	}
+	return math.Max(0, math.Min(1, (pct-closed)/span)), nil
+}
+
+func (g *so101Gripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: true}, nil
 }
 
 // Stop halts only this gripper's servo. The previous implementation called a controller
@@ -366,9 +415,9 @@ func (g *so101Gripper) Status(ctx context.Context) (map[string]interface{}, erro
 }
 
 // gripperSetPositionPercent resolves a set_position target percentage from either
-// "percentage" (the key documented in the README and used by the simulated gripper
-// and the teleop service) or "position_percentage" (the key get_position returns,
-// kept so a single-key get/set round-trip — e.g. arm-recorder — still works).
+// "percentage" (the key documented in the README and used by the simulated gripper) or
+// "position_percentage" (the key get_position returns, kept so a single-key get/set
+// round-trip — e.g. arm-recorder — still works).
 // "percentage" takes precedence when both are supplied.
 func gripperSetPositionPercent(cmd map[string]interface{}) (float64, bool) {
 	if pct, ok := cmd["percentage"].(float64); ok {
@@ -411,13 +460,14 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 			return nil, err
 		}
 
+		open, closed := g.setPoints()
 		return map[string]interface{}{
 			// position_radians is now derived from the percentage rather than read as a
 			// radian value, so single-key get/set round-trips (arm-recorder) keep working.
 			"position_radians":    (percentPos/100.0*2.0 - 1.0) * math.Pi,
 			"position_percentage": percentPos,
-			"open_position":       g.openPosition,
-			"closed_position":     g.closedPosition,
+			"open_position":       open,
+			"closed_position":     closed,
 		}, nil
 
 	case "set_position":
@@ -468,23 +518,27 @@ func (g *so101Gripper) DoCommand(ctx context.Context, cmd map[string]interface{}
 		return out, nil
 
 	case "calibrate_positions":
-		if openPos, ok := cmd["open_position"].(float64); ok {
-			if openPos >= 0 && openPos <= 100 {
-				g.openPosition = openPos
-			}
+		g.spMu.Lock()
+		defer g.spMu.Unlock()
+		open, closed := g.openPosition, g.closedPosition
+		if openPos, ok := cmd["open_position"].(float64); ok && openPos >= 0 && openPos <= 100 {
+			open = openPos
 		}
-		if closedPos, ok := cmd["closed_position"].(float64); ok {
-			if closedPos >= 0 && closedPos <= 100 {
-				g.closedPosition = closedPos
-			}
+		if closedPos, ok := cmd["closed_position"].(float64); ok && closedPos >= 0 && closedPos <= 100 {
+			closed = closedPos
 		}
+		// Equal set points make every PercentOpen fail, which would stop teleop.
+		if open == closed {
+			return nil, fmt.Errorf("open_position and closed_position must differ, both are %.1f%%", open)
+		}
+		g.openPosition, g.closedPosition = open, closed
 
-		g.logger.Debugf("Gripper positions calibrated: open=%.1f%%, closed=%.1f%%", g.openPosition, g.closedPosition)
+		g.logger.Debugf("Gripper positions calibrated: open=%.1f%%, closed=%.1f%%", open, closed)
 
 		return map[string]interface{}{
 			"success":         true,
-			"open_position":   g.openPosition,
-			"closed_position": g.closedPosition,
+			"open_position":   open,
+			"closed_position": closed,
 		}, nil
 
 	case "set_motion_params":

@@ -23,7 +23,7 @@ Leader and follower must be separate SO-101 arm components, typically on separat
 | ------------------------ | ------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `leader_arm`             | string | **Required** | Name of the arm component to read joint positions from.                                                                                                                             |
 | `follower_arm`           | string | **Required** | Name of the arm component to drive.                                                                                                                                                  |
-| `leader_gripper`         | string | Optional     | Name of the leader gripper component. When both `leader_gripper` and `follower_gripper` are set, gripper opening is mirrored in addition to joint positions.                         |
+| `leader_gripper`         | string | Optional     | Name of the leader gripper component. When both `leader_gripper` and `follower_gripper` are set, gripper opening is mirrored (`PercentOpen` → non-blocking `SetPercentOpen`) in addition to joint positions.                         |
 | `follower_gripper`       | string | Optional     | Name of the follower gripper component.                                                                                                                                              |
 | `rate_hz`                | number | Optional     | Mirror loop frequency in Hz. Default `100`. Must be > 0 and ≤ 1000.                                                                                                                  |
 | `manage_leader_torque`   | bool   | Optional     | When `true`, disables the leader arm's servo torque on start and restores it on stop, so the leader can be moved by hand. Default `true`. |
@@ -94,5 +94,7 @@ than backing up, so a rate the bus cannot sustain degrades silently to the rate 
 
 - Joint targets are sent to the follower with `wait: false` (non-blocking), so the follower continuously chases the most recent leader pose without queuing up moves.
 - When `manage_leader_torque` is enabled (the default), torque is restored on the leader when the loop stops for any reason — including reaching the error threshold or calling `Close` on the service. If a `leader_gripper` is configured, its trigger is then released again, since restoring the arm's torque also locks servo 6. A gripper on an older module build without `set_torque` logs a warning and stays locked.
+- Gripper mirroring requires both grippers to report `PercentOpenSupported` (a gripper module with `SetPercentOpen`/`PercentOpen` and viam-server >= 1.19); otherwise the service fails to construct, naming the gripper.
+- The mirror maps between each gripper's own Grab/Open set points: `PercentOpen` is clamped to [0, 1], so with default set points the follower tops out at the open set point (95% by default). Running `calibrate_positions` on either gripper rescales the mirror.
 - To use without gripper mirroring, omit both `leader_gripper` and `follower_gripper`.
 

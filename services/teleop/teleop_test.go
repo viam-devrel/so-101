@@ -72,10 +72,19 @@ type fakeGripper struct {
 	pct    float64
 	getErr error
 	setPct []float64
-	setErr error
+	// setWait records each SetPercentOpen call's extra["wait"].
+	setWait []any
+	setErr  error
 	// torqueLog records set_torque calls; torqueErr makes them fail.
 	torqueLog []bool
 	torqueErr error
+	// propsErr / noPercentOpen make Properties fail or report PercentOpenSupported=false.
+	propsErr      error
+	noPercentOpen bool
+}
+
+func (f *fakeGripper) Properties(context.Context, map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: !f.noPercentOpen}, f.propsErr
 }
 
 func (f *fakeGripper) Name() resource.Name { return f.name }
@@ -84,19 +93,6 @@ func (f *fakeGripper) DoCommand(ctx context.Context, cmd map[string]interface{})
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch cmd["command"] {
-	case "get_position":
-		if f.getErr != nil {
-			return nil, f.getErr
-		}
-		return map[string]interface{}{"position_percentage": f.pct}, nil
-	case "set_position":
-		if f.setErr != nil {
-			return nil, f.setErr
-		}
-		if pct, ok := cmd["percentage"].(float64); ok {
-			f.setPct = append(f.setPct, pct)
-		}
-		return map[string]interface{}{"success": true}, nil
 	case "set_torque":
 		if f.torqueErr != nil {
 			return nil, f.torqueErr
@@ -107,6 +103,23 @@ func (f *fakeGripper) DoCommand(ctx context.Context, cmd map[string]interface{})
 		return map[string]interface{}{"success": true}, nil
 	}
 	return nil, fmt.Errorf("unknown command: %v", cmd["command"])
+}
+
+func (f *fakeGripper) PercentOpen(context.Context, map[string]interface{}) (float64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pct, f.getErr
+}
+
+func (f *fakeGripper) SetPercentOpen(_ context.Context, pct float64, extra map[string]interface{}) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.setErr != nil {
+		return f.setErr
+	}
+	f.setPct = append(f.setPct, pct)
+	f.setWait = append(f.setWait, extra["wait"])
+	return nil
 }
 
 func newTestTeleop(t testing.TB, la, fa *fakeArm, lg, fg *fakeGripper) *so101Teleop {
@@ -130,7 +143,7 @@ func TestTeleopSyncOnce(t *testing.T) {
 	t.Run("forwards joints non-blocking and gripper percentage", func(t *testing.T) {
 		la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{0.1, 0.2, 0.3, 0.4, 0.5}}
 		fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{0.1, 0.2, 0.3, 0.4, 0.5}}
-		lg := &fakeGripper{name: gripper.Named("lg"), pct: 42}
+		lg := &fakeGripper{name: gripper.Named("lg"), pct: 0.42}
 		fg := &fakeGripper{name: gripper.Named("fg")}
 		tp := newTestTeleop(t, la, fa, lg, fg)
 
@@ -139,7 +152,8 @@ func TestTeleopSyncOnce(t *testing.T) {
 		test.That(t, fa.moved, test.ShouldResemble, la.jp)
 		test.That(t, fa.moveWait, test.ShouldEqual, false)
 		test.That(t, fa.moveStreamed, test.ShouldEqual, true)
-		test.That(t, fg.setPct, test.ShouldResemble, []float64{42})
+		test.That(t, fg.setPct, test.ShouldResemble, []float64{0.42})
+		test.That(t, fg.setWait, test.ShouldResemble, []any{false}) // a blocking set would stall the loop
 	})
 
 	t.Run("arm-only when grippers absent", func(t *testing.T) {
@@ -409,4 +423,39 @@ func TestTeleopStopToleratesALeaderGripperWithoutSetTorque(t *testing.T) {
 	la.mu.Lock()
 	test.That(t, la.torqueLog, test.ShouldResemble, []bool{false, true})
 	la.mu.Unlock()
+}
+
+func TestTeleopConstructorChecksGripperPercentOpen(t *testing.T) {
+	build := func(lg, fg *fakeGripper) error {
+		la := &fakeArm{name: arm.Named("l")}
+		fa := &fakeArm{name: arm.Named("f")}
+		deps := resource.Dependencies{la.name: la, fa.name: fa, lg.name: lg, fg.name: fg}
+		conf := resource.Config{
+			Name: "teleop", API: generic.API, Model: SO101TeleopModel,
+			ConvertedAttributes: &SO101TeleopConfig{
+				LeaderArm: "l", FollowerArm: "f", LeaderGripper: "lg", FollowerGripper: "fg",
+			},
+		}
+		svc, err := newSO101Teleop(context.Background(), deps, conf, logging.NewTestLogger(t))
+		if err == nil {
+			test.That(t, svc.Close(context.Background()), test.ShouldBeNil)
+		}
+		return err
+	}
+	mk := func(n string) *fakeGripper { return &fakeGripper{name: gripper.Named(n)} }
+
+	test.That(t, build(mk("lg"), mk("fg")), test.ShouldBeNil)
+
+	fg := mk("fg")
+	fg.noPercentOpen = true
+	err := build(mk("lg"), fg)
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, `follower_gripper "fg"`)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "SetPercentOpen")
+
+	lg := mk("lg")
+	lg.propsErr = errors.New("unimplemented")
+	err = build(lg, mk("fg"))
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, `leader_gripper "lg"`)
 }

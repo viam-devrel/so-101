@@ -60,7 +60,7 @@ Retrieve the configured joint speed:
 
 The simulated gripper emulates the SO-101 gripper entirely in software, with **no hardware required**. It serves the gripper meshes (a static body plus a moving jaw/trigger) to the 3D scene viewer, with the moving part posed by the gripper's opening — useful for developing and previewing without a physical robot.
 
-`Open` opens the gripper and `Grab` closes it, interpolating the jaw open/closed over time so it animates in the 3D viewer (like the simulated arm). Both block until the motion finishes, and `IsMoving` reports `true` while the jaw is travelling. A simulated gripper never grasps an object, so `Grab` always reports `false`.
+`Open` opens the gripper and `Grab` closes it, interpolating the jaw open/closed over time so it animates in the 3D viewer (like the simulated arm). Both block until the motion finishes, and `IsMoving` reports `true` while the jaw is travelling. A simulated gripper never grasps an object, so `Grab` always reports `false`. `SetPercentOpen` / `PercentOpen` move and read the jaw on a 0.0 (closed) to 1.0 (open) scale; `SetPercentOpen` returns at once when `extra` has `"wait": false`.
 
 ### Configuration
 

@@ -29,6 +29,13 @@ Where `arm-1` is the name of your `devrel:so101:arm` component. Configure the ar
 | `gripper_type` | string | Optional     | Which gripper meshes `Geometries()` serves for the 3D viewer: `follower` (moving jaw, default) or `leader` (thumb-loop handle + trigger). The moving part articulates with the live gripper opening.                                                  |
 | `mesh_detail`  | string | Optional     | Gripper mesh resolution: `low` (decimated, the default) or `high` (full resolution). `Geometries()` is also the motion-planning collision geometry, so `low` keeps planning fast; `high` is mainly for visual comparison.                             |
 
+## Percent open
+
+`SetPercentOpen` / `PercentOpen` (`get_percent_open` in other SDKs) use a 0.0 (closed) to 1.0
+(open) scale mapped linearly onto the `Grab`/`Open` set points (see
+[Calibrate Positions](#calibrate-positions)). `SetPercentOpen` blocks until the jaw settles unless `extra` has `"wait": false`;
+`PercentOpen` is clamped to `[0, 1]`. Requires viam-server >= 1.19.0.
+
 ## DoCommand
 
 The gripper component provides several custom commands:
@@ -180,7 +187,7 @@ Check the status of the serial controller, forwarded from the arm that owns it:
 
 ### Calibrate Positions
 
-Override the open and closed set points the `Open`/`Grab` API calls drive to, as percentages of the calibrated jaw range. Both arguments are optional and each is ignored unless it is within `[0, 100]`; supply one to change only that end. This tunes the component in memory and is not persisted — use the [calibration sensor](calibration.md#model-devrelso101calibration) to write a calibration file.
+Override the open and closed set points the `Open`/`Grab` API calls drive to, as percentages of the calibrated jaw range. Both arguments are optional and each is ignored unless it is within `[0, 100]`; supply one to change only that end. This tunes the component in memory and is not persisted — use the [calibration sensor](calibration.md#model-devrelso101calibration) to write a calibration file. It also rescales `SetPercentOpen`/`PercentOpen` and [teleop](teleop.md) gripper mirroring.
 
 ```json
 {

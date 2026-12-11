@@ -141,6 +141,22 @@ func newSO101Teleop(
 		}
 	}
 
+	if leaderGripper != nil && followerGripper != nil {
+		for _, g := range []struct {
+			key string
+			g   gripper.Gripper
+		}{{"leader_gripper", leaderGripper}, {"follower_gripper", followerGripper}} {
+			props, err := g.g.Properties(ctx, nil)
+			if err != nil {
+				return nil, fmt.Errorf("%s %q: properties: %w", g.key, g.g.Name().ShortName(), err)
+			}
+			if !props.PercentOpenSupported {
+				return nil, fmt.Errorf("%s %q must support SetPercentOpen/PercentOpen (viam-server >= 1.19)",
+					g.key, g.g.Name().ShortName())
+			}
+		}
+	}
+
 	rateHz := cfg.RateHz
 	if rateHz == 0 {
 		rateHz = defaultTeleopRateHz
@@ -186,13 +202,9 @@ func (tp *so101Teleop) syncOnce(ctx context.Context) error {
 	var gripperPct float64
 	haveGripper := tp.leaderGripper != nil && tp.followerGripper != nil
 	if haveGripper {
-		resp, err := tp.leaderGripper.DoCommand(ctx, map[string]interface{}{"command": "get_position"})
+		pct, err := tp.leaderGripper.PercentOpen(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("read leader gripper: %w", err)
-		}
-		pct, ok := resp["position_percentage"].(float64)
-		if !ok {
-			return fmt.Errorf("leader gripper get_position missing position_percentage")
 		}
 		gripperPct = pct
 	}
@@ -208,11 +220,7 @@ func (tp *so101Teleop) syncOnce(ctx context.Context) error {
 	}
 
 	if haveGripper {
-		if _, err := tp.followerGripper.DoCommand(ctx, map[string]interface{}{
-			"command":    "set_position",
-			"percentage": gripperPct,
-			"wait":       false,
-		}); err != nil {
+		if err := tp.followerGripper.SetPercentOpen(ctx, gripperPct, map[string]interface{}{"wait": false}); err != nil {
 			return fmt.Errorf("write follower gripper: %w", err)
 		}
 	}

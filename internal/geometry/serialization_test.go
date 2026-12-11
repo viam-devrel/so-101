@@ -20,13 +20,31 @@ import (
 // motion service's EE -- and the gripper parented to the arm -- in the wrong place while every
 // in-process unit test stayed green. This round-trips the model through the exact gRPC
 // (de)serialization and asserts the result matches the JSON TCP and keeps its meshes. Do NOT
-// weaken it to an in-process Transform check -- the boundary is the whole point.
+// weaken it to an in-process Transform check -- the boundary is the whole point. Runs both the
+// typed-model and bytes-only paths.
 func TestURDFModelSurvivesSerialization(t *testing.T) {
 	t.Setenv("VIAM_MODULE_ROOT", testfake.RepoRoot())
 
+	for _, legacy := range []bool{false, true} {
+		name := "typed"
+		if legacy {
+			name = "bytes"
+		}
+		t.Run(name, func(t *testing.T) { urdfSerializationCase(t, legacy) })
+	}
+}
+
+// urdfSerializationCase round-trips via the typed Model (rdk >= v1.14 prefers it) or, when
+// legacy, with it stripped so only OriginalFile bytes remain (what viam-server < 1.14 reads).
+func urdfSerializationCase(t *testing.T, legacy bool) {
 	roundTrip := func(t *testing.T, m referenceframe.Model) referenceframe.Model {
 		t.Helper()
 		resp := referenceframe.KinematicModelToProtobuf(m)
+		if legacy {
+			resp.Model = nil
+		} else {
+			require.NotEmpty(t, resp.GetModel().GetLinks(), "typed model missing")
+		}
 		out, err := referenceframe.KinematicModelFromProtobuf("follower-sim", resp)
 		require.NoError(t, err, "server-side reconstruction from transmitted kinematics")
 		return out

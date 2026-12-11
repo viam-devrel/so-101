@@ -439,6 +439,9 @@ func (h *ControllerHandle) Stop(ctx context.Context) error {
 	})
 }
 
+// MoveStartGrace is how long WaitForServosToStop waits before its first Moving read.
+const MoveStartGrace = 10 * time.Millisecond
+
 // WaitForServosToStop polls only the given servos' Moving register until all report
 // stopped, ctx is cancelled, or timeoutMs elapses (best-effort: on timeout it logs a
 // warning and returns nil, so a still-settling servo doesn't fail an otherwise-complete
@@ -463,6 +466,14 @@ func (h *ControllerHandle) WaitForServosToStop(ctx context.Context, servoIDs []i
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+
+	// Moving rises ~2ms after a goal write; reading sooner sees the pre-write zero and returns
+	// before the move starts.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(MoveStartGrace):
+	}
 
 	for {
 		moving, _, err := h.AnyServoMoving(ctx, ids)
