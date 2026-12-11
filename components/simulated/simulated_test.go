@@ -452,7 +452,6 @@ func TestSimulatedStreamedStopEndsTheStream(t *testing.T) {
 }
 
 func TestSimulatedArmWithMountedGripperEndsAtTCP(t *testing.T) {
-	t.Setenv("VIAM_MODULE_ROOT", testfake.RepoRoot())
 	conf := resource.Config{
 		Name: "robot", API: arm.API, Model: SO101SimulatedModel,
 		ConvertedAttributes: &SO101SimulatedArmConfig{
