@@ -30,6 +30,20 @@
       "markdown_link": "docs/simulated.md"
     },
     {
+      "api": "rdk:component:arm",
+      "apis": ["rdk:component:arm", "rdk:component:gripper"],
+      "model": "devrel:so101:robot",
+      "short_description": "The whole SO-101 (arm + gripper) as one resource whose kinematics end at the gripper TCP",
+      "markdown_link": "docs/robot.md"
+    },
+    {
+      "api": "rdk:component:arm",
+      "apis": ["rdk:component:arm", "rdk:component:gripper"],
+      "model": "devrel:so101:simulated-robot",
+      "short_description": "Hardware-free simulated SO-101 arm + gripper as one resource",
+      "markdown_link": "docs/robot.md"
+    },
+    {
       "api": "rdk:component:sensor",
       "model": "devrel:so101:calibration",
       "short_description": "Calibrate the joints of the SO-101 arm",

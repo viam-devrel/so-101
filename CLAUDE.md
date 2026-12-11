@@ -8,11 +8,12 @@ the follower arm, or both as separate components for mirrored teleoperation.
 ## Layout
 
 ```
-cmd/module/            entrypoint; registers all seven models
+cmd/module/            entrypoint; registers all nine models
 components/arm/        devrel:so101:arm          — hardware arm, servos 1-5
 components/gripper/    devrel:so101:gripper      — hardware gripper, servo 6
 components/calibration/devrel:so101:calibration  — calibration sensor workflow
 components/simulated/  devrel:so101:simulated + :simulated-gripper
+components/robot/      devrel:so101:robot + :simulated-robot — arm+gripper composite
 services/teleop/       devrel:so101:teleop
 services/discovery/    devrel:so101:discovery
 internal/controller/   ref-counted shared serial bus (registry, manager, bus session,
@@ -31,6 +32,7 @@ docs/                  one file per model; README.md is an index
 **Dependency rule:** `internal/*` never imports `components/*` or `services/*`.
 `components/gripper` does not import `components/arm` (it reaches the arm through the
 `servocmd` DoCommand protocol, which may cross gRPC to a remote arm).
+`components/robot` imports the arm, gripper and simulated packages (like discovery).
 `components/simulated` imports neither hardware component. `internal/servocmd` imports
 nothing else in the module — its `ServoOps` is deliberately a *structural* interface that
 `*controller.ControllerHandle` satisfies implicitly, so no import edge exists.
@@ -647,3 +649,4 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   behaviour and is now lossy: `EndPosition` for a joint drooped past its limit reports the pose
   AT the limit where an unclamped `Transform` would be correct. `oob_test.go` now pins only that
   clamp; removing it is a deliberate small follow-up, not an accident to guard against.
+- **`devrel:so101:robot` relies on rdk's frame-owner rule:** the first kinematic sub in sorted API order (`arm`) owns a composite's frame, so the arm's model carries the gripper (`geometry.WithGripper`, via the `json:"-"` `MountedGripper` field) and the gripper sub's `Kinematics()` is ignored. The gripper sub serves no `Geometries()` (`noGeometryGripper`) because the arm model already has its meshes, posed in `tool` coordinates while `<name>` resolves to `tcp`. The composite constructor's close-on-gripper-failure is untested on hardware (no bus seam in `AcquireController`). `newRobot`'s hardware wiring (`Arm: conf.Name`, the `arm.Named(conf.Name)` deps key, `MountedGripper` on the arm config copy) and `NewSO101`'s `WithGripper` call are review-only guards, like `goalCloud`: deleting them leaves the suite green.
