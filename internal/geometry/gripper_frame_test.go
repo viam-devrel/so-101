@@ -149,7 +149,7 @@ func TestGripperModelSurvivesSerialization(t *testing.T) {
 	model, err := BuildGripperModel(FollowerGripper, LowDetail, "gripper")
 	require.NoError(t, err)
 
-	// typed: rdk >= v1.19 prefers resp.Model; bytes: Model stripped, as viam-server < 1.14 reads.
+	// typed: rdk >= v1.14 prefers resp.Model; bytes: Model stripped, as viam-server < 1.14 reads.
 	for _, legacy := range []bool{false, true} {
 		name := "typed"
 		if legacy {
@@ -159,6 +159,8 @@ func TestGripperModelSurvivesSerialization(t *testing.T) {
 			resp := referenceframe.KinematicModelToProtobuf(model)
 			if legacy {
 				resp.Model = nil
+			} else {
+				require.NotEmpty(t, resp.GetModel().GetLinks(), "typed model missing")
 			}
 			transmitted, err := referenceframe.KinematicModelFromProtobuf("gripper", resp)
 			require.NoError(t, err, "server-side reconstruction from transmitted kinematics")

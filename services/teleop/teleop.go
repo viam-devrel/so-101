@@ -147,10 +147,12 @@ func newSO101Teleop(
 			g   gripper.Gripper
 		}{{"leader_gripper", leaderGripper}, {"follower_gripper", followerGripper}} {
 			props, err := g.g.Properties(ctx, nil)
-			if err != nil || !props.PercentOpenSupported {
-				return nil, fmt.Errorf("%s %q must support SetPercentOpen/PercentOpen "+
-					"(needs a gripper module with percent-open support and viam-server >= 1.19; Properties: %+v, err: %v)",
-					g.key, g.g.Name().ShortName(), props, err)
+			if err != nil {
+				return nil, fmt.Errorf("%s %q: properties: %w", g.key, g.g.Name().ShortName(), err)
+			}
+			if !props.PercentOpenSupported {
+				return nil, fmt.Errorf("%s %q must support SetPercentOpen/PercentOpen (viam-server >= 1.19)",
+					g.key, g.g.Name().ShortName())
 			}
 		}
 	}

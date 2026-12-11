@@ -166,7 +166,8 @@ func newSO101Gripper(ctx context.Context, deps resource.Dependencies, conf resou
 		closedPosition: 0.0,
 	}
 
-	logger.Debugf("SO-101 gripper initialized with servo ID %d, open=95.0%%, closed=0.0%%", cfg.ServoID)
+	logger.Debugf("SO-101 gripper initialized with servo ID %d, open=%.1f%%, closed=%.1f%%",
+		cfg.ServoID, g.openPosition, g.closedPosition)
 
 	// A leader gripper is an input device: its trigger must be free to move, but the arm's
 	// bring-up has just enabled torque on the whole bus (servo 6 included). Release it here,
@@ -414,8 +415,9 @@ func (g *so101Gripper) Status(ctx context.Context) (map[string]interface{}, erro
 }
 
 // gripperSetPositionPercent resolves a set_position target percentage from either
-// "percentage" (the key documented in the README and used by the simulated gripper) or "position_percentage" (the key get_position returns,
-// kept so a single-key get/set round-trip — e.g. arm-recorder — still works).
+// "percentage" (the key documented in the README and used by the simulated gripper) or
+// "position_percentage" (the key get_position returns, kept so a single-key get/set
+// round-trip — e.g. arm-recorder — still works).
 // "percentage" takes precedence when both are supplied.
 func gripperSetPositionPercent(cmd map[string]interface{}) (float64, bool) {
 	if pct, ok := cmd["percentage"].(float64); ok {

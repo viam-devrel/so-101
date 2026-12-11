@@ -280,11 +280,11 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   is why `assets/urdf/so101.urdf` gives each arm link a single merged mesh.
 - **A component ships its kinematics to viam-server as `ModelConfig().OriginalFile.Bytes`**
   (`referenceframe.KinematicModelToProtobuf`), NOT its in-memory `LinkConfig`s. Since rdk
-  v1.19 it also attaches the in-memory model as a typed message that new servers prefer; older
-  servers (< 1.14) rebuild from the file bytes, so the two must stay identical and the round-trip
-  tests run both paths (`resp.Model = nil` for bytes). An in-memory edit to a parsed model that
-  skips the bytes is **lost across the module gRPC boundary** on old servers. This is why the correct TCP/frame names
-  are baked into `assets/urdf/so101.urdf` itself rather than patched in `armModelURDF`: an
+  v1.14 it also attaches the in-memory model as a typed message that new servers prefer; older
+  servers (< 1.14) rebuild from the file bytes, so the two must stay identical and the
+  round-trip tests run both paths (`resp.Model = nil` for bytes). An in-memory edit to a parsed
+  model that skips the bytes is **lost across the module gRPC boundary** on old servers. This
+  is why the correct TCP/frame names are baked into `assets/urdf/so101.urdf` itself rather than patched in `armModelURDF`: an
   in-memory graft/rename left `OriginalFile` as the raw (un-grafted) URDF, so the server used
   an EE ~98mm past so101.json's TCP and the gripper (parented to the arm) followed it — while
   every in-process unit test stayed green. `TestURDFModelSurvivesSerialization` guards this
@@ -310,8 +310,9 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   therefore return a model from `geometry.BuildGripperModel` rather than `errors.ErrUnsupported`.
 - `BuildGripperModel` builds that model as **SVA JSON round-tripped through
   `referenceframe.UnmarshalModelJSON`**, not as an in-memory `SimpleModel` — same
-  module-boundary reason as the arm (a hand-assembled model has no `OriginalFile`, so it ships
-  as `UNSPECIFIED` while every in-process test stays green).
+  module-boundary reason as the arm (a hand-assembled model has no `OriginalFile`, so on servers
+  that read the bytes it ships as `UNSPECIFIED`; rdk >= v1.14 senders build a typed model, so
+  only old servers are at risk, and every in-process test stays green either way).
   `TestGripperModelSurvivesSerialization` guards it. Shape constraints worth knowing: a
   `LinkConfig` carries **at most one geometry**, so each mesh needs its own link; and
   `ParseConfig` requires **exactly one leaf** unless `output_frames` is set, so the links form
