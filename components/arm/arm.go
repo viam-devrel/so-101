@@ -331,10 +331,12 @@ func NewSO101(ctx context.Context, deps resource.Dependencies, name resource.Nam
 	var ms motion.Service
 	if conf.Motion != "" {
 		if deps == nil {
+			ctrl.Release()
 			return nil, fmt.Errorf("no deps")
 		}
 		ms, err = motion.FromProvider(deps, conf.Motion)
 		if err != nil {
+			ctrl.Release()
 			return nil, err
 		}
 	} else {
