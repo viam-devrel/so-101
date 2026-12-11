@@ -477,7 +477,7 @@ func TestGripperPercentOpenMapsOntoOpenClosedRange(t *testing.T) {
 	ctx := context.Background()
 	fa := newFakeServoArm()
 	g := newTestGripper(t, fa)
-	g.closedPosition, g.openPosition = 10, 90
+	g.openPosition, g.closedPosition = 90, 10
 
 	require.NoError(t, g.SetPercentOpen(ctx, 0.5, nil))
 	assert.Equal(t, []string{servocmd.CmdServoMove, servocmd.CmdServoWaitStop}, fa.issued())
@@ -499,4 +499,48 @@ func TestGripperPercentOpenMapsOntoOpenClosedRange(t *testing.T) {
 	props, err := g.Properties(ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, props.PercentOpenSupported)
+}
+
+// calibrate_positions races PercentOpen (called at teleop's rate, never under g.mu): run with -race.
+func TestGripperCalibratePositionsRacesNothing(t *testing.T) {
+	ctx := context.Background()
+	g := newTestGripper(t, newFakeServoArm())
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_, err := g.DoCommand(ctx, map[string]interface{}{
+				"command": "calibrate_positions", "open_position": float64(80 + i%10), "closed_position": 5.0,
+			})
+			assert.NoError(t, err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_, err := g.PercentOpen(ctx, nil)
+			assert.NoError(t, err)
+		}
+	}()
+	wg.Wait()
+}
+
+func TestGripperCalibratePositionsRejectsEqualSetPoints(t *testing.T) {
+	ctx := context.Background()
+	g := newTestGripper(t, newFakeServoArm())
+
+	_, err := g.DoCommand(ctx, map[string]interface{}{
+		"command": "calibrate_positions", "open_position": 30.0, "closed_position": 30.0,
+	})
+	require.Error(t, err)
+
+	// Rejected wholesale: neither end changed, PercentOpen still works.
+	_, err = g.PercentOpen(ctx, nil)
+	require.NoError(t, err)
+	res, err := g.DoCommand(ctx, map[string]interface{}{"command": "calibrate_positions"})
+	require.NoError(t, err)
+	assert.Equal(t, 95.0, res["open_position"])
+	assert.Equal(t, 0.0, res["closed_position"])
 }
