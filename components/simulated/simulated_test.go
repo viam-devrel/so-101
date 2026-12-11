@@ -12,9 +12,7 @@ import (
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
-	"go.viam.com/rdk/spatialmath"
 
-	"so_arm/internal/geometry"
 	"so_arm/internal/servo"
 	"so_arm/internal/testfake"
 )
@@ -35,7 +33,7 @@ func newTestSimArm(t *testing.T, speedRadPerSec float64) *simulatedSO101 {
 		},
 	}
 	// deps is nil: the joint-level simulation needs no motion service.
-	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	return a.(*simulatedSO101)
 }
@@ -115,7 +113,7 @@ func TestSimulatedUseURDF(t *testing.T) {
 		Name: "urdfSimArm", API: arm.API, Model: SO101SimulatedModel,
 		ConvertedAttributes: &SO101SimulatedArmConfig{UseURDF: true, SimulateTime: &simulateTime},
 	}
-	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, a.Close(context.Background())) }()
 	m, err := a.Kinematics(context.Background())
@@ -272,7 +270,7 @@ func TestSimulatedTimeSimulation(t *testing.T) {
 			SpeedDegsPerSec: 2000, // fast, so the move finishes quickly
 		},
 	}
-	a, err := newSimulatedSO101(ctx, nil, conf, logging.NewTestLogger(t))
+	a, err := NewArm(ctx, nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, a.Close(ctx)) }()
 
@@ -312,7 +310,7 @@ func TestSimulatedEEFrameMarker(t *testing.T) {
 			VisualizeEEFrame: true,
 		},
 	}
-	onArm, err := newSimulatedSO101(ctx, nil, onConf, logging.NewTestLogger(t))
+	onArm, err := NewArm(ctx, nil, onConf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, onArm.Close(ctx)) }()
 
@@ -449,25 +447,4 @@ func TestSimulatedStreamedStopEndsTheStream(t *testing.T) {
 	target := append([]float64(nil), sim.operation.targetInputs...)
 	sim.mu.Unlock()
 	assert.InDelta(t, 0.1, target[0], 1e-9)
-}
-
-func TestSimulatedArmWithMountedGripperEndsAtTCP(t *testing.T) {
-	conf := resource.Config{
-		Name: "robot", API: arm.API, Model: SO101SimulatedModel,
-		ConvertedAttributes: &SO101SimulatedArmConfig{
-			MountedGripper: &geometry.MountedGripper{Type: geometry.FollowerGripper, MeshDetail: geometry.LowDetail},
-		},
-	}
-	a, err := newSimulatedSO101(context.Background(), nil, conf, logging.NewTestLogger(t))
-	require.NoError(t, err)
-	defer a.Close(context.Background())
-
-	bare, err := geometry.ArmModelJSON("robot")
-	require.NoError(t, err)
-	tool, err := bare.Transform(make([]referenceframe.Input, 5))
-	require.NoError(t, err)
-
-	got, err := a.EndPosition(context.Background(), nil)
-	require.NoError(t, err)
-	assert.True(t, spatialmath.PoseAlmostEqualEps(spatialmath.Compose(tool, geometry.GripperTCPPose), got, 1e-6))
 }

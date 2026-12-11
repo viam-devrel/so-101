@@ -38,7 +38,7 @@ const timeSimulationInterval = 10 * time.Millisecond
 func init() {
 	resource.RegisterComponent(arm.API, SO101SimulatedModel,
 		resource.Registration[arm.Arm, *SO101SimulatedArmConfig]{
-			Constructor: newSimulatedSO101,
+			Constructor: NewArm,
 		},
 	)
 }
@@ -164,7 +164,7 @@ type simulatedSO101 struct {
 	visualizeEEFrame bool
 
 	// goalCloud is the resolved approach-axis tolerance pair. Set once in
-	// newSimulatedSO101 and never mutated (resource.AlwaysRebuild), so it needs no mutex.
+	// NewArm and never mutated (resource.AlwaysRebuild), so it needs no mutex.
 	goalCloud planning.GoalCloudConfig
 
 	// clock schedules streamed trajectory points. Zero value is the real clock; tests only.
@@ -183,7 +183,7 @@ type simulatedSO101 struct {
 	operation   simOperation
 }
 
-func newSimulatedSO101(
+func NewArm(
 	ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger,
 ) (arm.Arm, error) {
 	conf, err := resource.NativeConfig[*SO101SimulatedArmConfig](rawConf)
@@ -545,9 +545,4 @@ func (s *simulatedSO101) Close(ctx context.Context) error {
 	s.cancelFunc()
 	s.workers.Wait()
 	return nil
-}
-
-// NewArm builds the simulated arm; used by devrel:so101:simulated-robot.
-func NewArm(ctx context.Context, deps resource.Dependencies, conf resource.Config, logger logging.Logger) (arm.Arm, error) {
-	return newSimulatedSO101(ctx, deps, conf, logger)
 }

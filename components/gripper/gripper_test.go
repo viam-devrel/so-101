@@ -169,7 +169,7 @@ func newTestGripper(t *testing.T, fa *fakeServoArm) *so101Gripper {
 		Model:               SO101GripperModel,
 		ConvertedAttributes: &SO101GripperConfig{Arm: fa.name.Name},
 	}
-	g, err := newSO101Gripper(context.Background(), deps, conf, logging.NewTestLogger(t))
+	g, err := NewGripper(context.Background(), deps, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	return g.(*so101Gripper)
 }
@@ -203,7 +203,7 @@ func TestGripperConstructorRejectsUnofferedServo(t *testing.T) {
 		Model:               SO101GripperModel,
 		ConvertedAttributes: &SO101GripperConfig{Arm: fa.name.Name},
 	}
-	_, err := newSO101Gripper(context.Background(), deps, conf, logging.NewTestLogger(t))
+	_, err := NewGripper(context.Background(), deps, conf, logging.NewTestLogger(t))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "6")
 }
@@ -215,7 +215,7 @@ func TestGripperConstructorRejectsMissingDependency(t *testing.T) {
 		Model:               SO101GripperModel,
 		ConvertedAttributes: &SO101GripperConfig{Arm: "nonexistent"},
 	}
-	_, err := newSO101Gripper(context.Background(), resource.Dependencies{}, conf,
+	_, err := NewGripper(context.Background(), resource.Dependencies{}, conf,
 		logging.NewTestLogger(t))
 	require.Error(t, err)
 }
@@ -368,7 +368,7 @@ func TestGripperDrivesRealDispatcherEndToEnd(t *testing.T) {
 		Model:               SO101GripperModel,
 		ConvertedAttributes: &SO101GripperConfig{Arm: da.name.Name},
 	}
-	res, err := newSO101Gripper(context.Background(), deps, conf, logging.NewTestLogger(t))
+	res, err := NewGripper(context.Background(), deps, conf, logging.NewTestLogger(t))
 	require.NoError(t, err, "capabilities probe must succeed against the real dispatcher")
 	g := res.(*so101Gripper)
 
@@ -499,6 +499,16 @@ func TestGripperPercentOpenMapsOntoOpenClosedRange(t *testing.T) {
 	props, err := g.Properties(ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, props.PercentOpenSupported)
+}
+
+func TestGripperPercentOpenClampsAboveOpen(t *testing.T) {
+	fa := newFakeServoArm()
+	fa.percent = 100
+	g := newTestGripper(t, fa)
+
+	p, err := g.PercentOpen(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, p)
 }
 
 // calibrate_positions races PercentOpen (called at teleop's rate, never under g.mu): run with -race.

@@ -20,7 +20,7 @@ import (
 // what puts the gripper back on the robot at all.
 func TestSimulatedGripperKinematics(t *testing.T) {
 	ctx := context.Background()
-	g, err := newSimulatedSO101Gripper(ctx, nil,
+	g, err := NewGripper(ctx, nil,
 		resource.Config{Name: "sim-gripper", ConvertedAttributes: &SO101SimulatedGripperConfig{}},
 		logging.NewTestLogger(t))
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func newTestSimGripper(t *testing.T, gripperType, meshDetail string) gripper.Gri
 		Model:               SO101SimulatedGripperModel,
 		ConvertedAttributes: &SO101SimulatedGripperConfig{GripperType: gripperType, MeshDetail: meshDetail},
 	}
-	g, err := newSimulatedSO101Gripper(context.Background(), nil, conf, logging.NewTestLogger(t))
+	g, err := NewGripper(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	return g
 }

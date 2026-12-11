@@ -19,9 +19,9 @@ import (
 	"so_arm/internal/geometry"
 )
 
-func newTestSimRobot(t *testing.T, cfg *SimulatedRobotConfig) resource.Resource {
+func newTestSimRobot(t *testing.T, api resource.API, cfg *SimulatedRobotConfig) resource.Resource {
 	t.Helper()
-	conf := resource.Config{Name: "so101", API: arm.API, Model: SimulatedRobotModel, ConvertedAttributes: cfg}
+	conf := resource.Config{Name: "so101", API: api, Model: SimulatedRobotModel, ConvertedAttributes: cfg}
 	res, err := newSimulatedRobot(context.Background(), nil, conf, logging.NewTestLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, res.Close(context.Background())) })
@@ -29,17 +29,19 @@ func newTestSimRobot(t *testing.T, cfg *SimulatedRobotConfig) resource.Resource 
 }
 
 func TestSimulatedRobotServesArmAndGripperUnderOneName(t *testing.T) {
-	res := newTestSimRobot(t, &SimulatedRobotConfig{})
-	a, err := resource.AsType[arm.Arm](res)
-	require.NoError(t, err)
-	g, err := resource.AsType[gripper.Gripper](res)
-	require.NoError(t, err)
-	assert.Equal(t, a.Name(), g.Name())
-	assert.ElementsMatch(t, []resource.API{arm.API, gripper.API}, resource.APIsOf(res))
+	for _, api := range []resource.API{arm.API, gripper.API} {
+		res := newTestSimRobot(t, api, &SimulatedRobotConfig{})
+		a, err := resource.AsType[arm.Arm](res)
+		require.NoError(t, err)
+		g, err := resource.AsType[gripper.Gripper](res)
+		require.NoError(t, err)
+		assert.Equal(t, a.Name(), g.Name())
+		assert.ElementsMatch(t, []resource.API{arm.API, gripper.API}, resource.APIsOf(res))
+	}
 }
 
 func TestSimulatedRobotArmEndsAtGripperTCP(t *testing.T) {
-	res := newTestSimRobot(t, &SimulatedRobotConfig{})
+	res := newTestSimRobot(t, arm.API, &SimulatedRobotConfig{})
 	a, err := resource.AsType[arm.Arm](res)
 	require.NoError(t, err)
 
@@ -54,7 +56,7 @@ func TestSimulatedRobotArmEndsAtGripperTCP(t *testing.T) {
 
 // The arm model already carries the gripper meshes; the gripper sub must not draw a second jaw.
 func TestSimulatedRobotGripperServesNoGeometry(t *testing.T) {
-	res := newTestSimRobot(t, &SimulatedRobotConfig{})
+	res := newTestSimRobot(t, arm.API, &SimulatedRobotConfig{})
 	g, err := resource.AsType[gripper.Gripper](res)
 	require.NoError(t, err)
 	geoms, err := g.Geometries(context.Background(), nil)
@@ -83,17 +85,6 @@ func TestRobotConfigFlattensArmAttributes(t *testing.T) {
 func TestSimulatedRobotConfigRejectsBadMeshDetail(t *testing.T) {
 	_, _, err := (&SimulatedRobotConfig{GripperConfig: GripperConfig{MeshDetail: "ultra"}}).Validate("")
 	require.ErrorContains(t, err, "mesh_detail")
-}
-
-func TestSimulatedRobotResolvesBothAPIsWhenConfiguredAsGripper(t *testing.T) {
-	conf := resource.Config{Name: "so101", API: gripper.API, Model: SimulatedRobotModel, ConvertedAttributes: &SimulatedRobotConfig{}}
-	res, err := newSimulatedRobot(context.Background(), nil, conf, logging.NewTestLogger(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, res.Close(context.Background())) })
-	_, err = resource.AsType[arm.Arm](res)
-	require.NoError(t, err)
-	_, err = resource.AsType[gripper.Gripper](res)
-	require.NoError(t, err)
 }
 
 func TestComposeClosesArmOnceWhenGripperFails(t *testing.T) {

@@ -32,7 +32,7 @@ const (
 func init() {
 	resource.RegisterComponent(gripper.API, SO101SimulatedGripperModel,
 		resource.Registration[gripper.Gripper, *SO101SimulatedGripperConfig]{
-			Constructor: newSimulatedSO101Gripper,
+			Constructor: NewGripper,
 		},
 	)
 }
@@ -87,7 +87,7 @@ type simulatedSO101Gripper struct {
 	lastUpdated time.Time
 }
 
-func newSimulatedSO101Gripper(
+func NewGripper(
 	ctx context.Context, deps resource.Dependencies, rawConf resource.Config, logger logging.Logger,
 ) (gripper.Gripper, error) {
 	conf, err := resource.NativeConfig[*SO101SimulatedGripperConfig](rawConf)
@@ -316,9 +316,4 @@ func (g *simulatedSO101Gripper) Close(ctx context.Context) error {
 	g.cancelFunc()
 	g.workers.Wait()
 	return nil
-}
-
-// NewGripper builds the simulated gripper; used by devrel:so101:simulated-robot.
-func NewGripper(ctx context.Context, deps resource.Dependencies, conf resource.Config, logger logging.Logger) (gripper.Gripper, error) {
-	return newSimulatedSO101Gripper(ctx, deps, conf, logger)
 }
