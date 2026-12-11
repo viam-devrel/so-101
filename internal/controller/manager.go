@@ -447,6 +447,9 @@ func (h *ControllerHandle) Stop(ctx context.Context) error {
 // Scoped to the requested servos so an in-flight gripper move on the shared bus cannot block
 // an arm move's completion wait. Each poll goes through AnyServoMoving: one SyncRead of the
 // Moving register instead of a read per servo.
+// MoveStartGrace is how long WaitForServosToStop waits before its first Moving read.
+const MoveStartGrace = 10 * time.Millisecond
+
 func (h *ControllerHandle) WaitForServosToStop(ctx context.Context, servoIDs []int, timeoutMs int) error {
 	sess := h.entry.session.Load()
 	if sess == nil {
@@ -463,6 +466,14 @@ func (h *ControllerHandle) WaitForServosToStop(ctx context.Context, servoIDs []i
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+
+	// Moving rises ~2ms after a goal write; reading sooner sees the pre-write zero and returns
+	// before the move starts.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(MoveStartGrace):
+	}
 
 	for {
 		moving, _, err := h.AnyServoMoving(ctx, ids)

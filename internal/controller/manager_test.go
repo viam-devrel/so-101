@@ -111,8 +111,10 @@ func TestAnyServoMovingReportsTrueWhenOneIsMoving(t *testing.T) {
 
 func TestWaitForServosToStopReturnsOnceAllStopped(t *testing.T) {
 	h := testHandle(t, testfake.NewFakeTransport())
+	start := time.Now()
 	err := h.WaitForServosToStop(context.Background(), []int{1, 2}, 200)
 	require.NoError(t, err)
+	assert.GreaterOrEqual(t, time.Since(start), MoveStartGrace, "must not read Moving before it can rise")
 }
 
 func TestWaitForServosToStopTimesOutWithoutError(t *testing.T) {
