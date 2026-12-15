@@ -17,6 +17,8 @@ import (
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/services/generic"
 	"go.viam.com/rdk/utils"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var SO101TeleopModel = resource.NewModel("devrel", "so101", "teleop")
@@ -329,7 +331,8 @@ func (tp *so101Teleop) closeStream() {
 	tp.mu.Lock()
 	tp.streaming = false
 	tp.mu.Unlock()
-	if st.err != nil && !errors.Is(st.err, context.Canceled) {
+	// Stopping the loop cancels the call; over gRPC that comes back as a Canceled status.
+	if st.err != nil && !errors.Is(st.err, context.Canceled) && status.Code(st.err) != codes.Canceled {
 		tp.logger.Warnf("Follower stream ended: %v", st.err)
 	}
 }
