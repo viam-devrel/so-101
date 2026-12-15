@@ -596,13 +596,14 @@ calibration wizard. It is bundled into `module.tar.gz` and needs **Node ≥ 20**
   Measured in tests: one bus packet per call instead of two. Do NOT unify the two paths, and do
   not split `streamed` back into per-register flags — nothing wants them separately, and the
   read-skip belongs to the same decision. **It removes a bound**, so a caller must not hand it a large
-  position error. Teleop gates itself: `readyToStream` keeps the mirror on profiled moves
-  until the follower is within `maxStreamStartGapDeg` of the leader, then LATCHES. The latch
-  is the whole point -- profiling only the first cycle would be pointless, because a servo
-  goal write supersedes the previous one, so the next cycle 10ms later would overwrite the
-  profiled goal with an unbounded one while the arm was still far away. It costs one extra
-  follower read per cycle, only until it trips, and it must NOT re-evaluate afterwards: a
-  running mirror legitimately trails the leader by more than the gate.
+  position error. Teleop no longer sends `streamed`: `mirrorArm` (`services/teleop/teleop.go`)
+  makes blocking `MoveToJointPositions` calls with no extras until the follower is within
+  `maxStreamStartGapDeg` of the leader, then opens ONE `MoveThroughJointPositionsStreamed` call
+  for the session and sends a point per cycle, so it works on any Viam arm (the simulated arm
+  and viam-labs:mujoco-sim block on `MoveToJointPositions` and ignore `wait`). The stream must
+  NOT re-gate while it is open: a running mirror legitimately trails the leader by more than
+  the gate. A stream the follower ends (Stop, a rejected point) is dropped and the next cycle
+  gates again.
 
 - **A servo condition flag is data, not a failed read.** `ServoPositionPercent` and
   `AnyServoMoving` keep the reading when `feetech.ConditionStatus(err)` says the payload is

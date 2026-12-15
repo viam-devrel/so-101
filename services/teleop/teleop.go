@@ -4,6 +4,7 @@ package teleop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -30,10 +31,10 @@ const (
 	defaultMaxConsecutiveErrors = 10
 	maxTeleopRateHz             = 1000.0
 
-	// maxStreamStartGapDeg is how close the follower must get before the mirror switches to
-	// streamed setpoints, which carry no speed cap and no ramp. Above the arm's steady-state
-	// droop (~0.22 deg tuned) so it is reachable, small enough that the switch happens at a
-	// speed a hand is already tracking.
+	// maxStreamStartGapDeg is how close the follower must get before the mirror opens its
+	// trajectory stream. Until then each cycle is one blocking MoveToJointPositions at the
+	// arm's configured speed. Above the arm's steady-state droop (~0.22 deg tuned) so it is
+	// reachable, small enough that the switch happens at a speed a hand is already tracking.
 	maxStreamStartGapDeg = 5.0
 )
 
@@ -102,9 +103,23 @@ type so101Teleop struct {
 	cycles            uint64
 	consecutiveErrors int
 	lastError         string
-	// streaming latches true once the follower has caught up with the leader. Until then the
-	// mirror runs profiled -- see maxStreamStartGapDeg.
+	// streaming is true while the follower stream is open; status reports it.
 	streaming bool
+
+	// stream is the follower's open MoveThroughJointPositionsStreamed call, nil until the
+	// follower catches up. Only the loop goroutine touches it.
+	stream *followerStream
+}
+
+// followerStream is one open MoveThroughJointPositionsStreamed call on the follower arm. The
+// mirror sends one point per cycle, timed by the wall clock since the first.
+type followerStream struct {
+	batches chan []arm.TrajectoryPoint
+	done    chan struct{} // closed once the call returns; err is set before
+	err     error
+	start   time.Time
+	last    time.Duration
+	sent    bool
 }
 
 func newSO101Teleop(
@@ -209,13 +224,7 @@ func (tp *so101Teleop) syncOnce(ctx context.Context) error {
 		gripperPct = pct
 	}
 
-	// No speed cap, no ramp, no coordination read once the follower has caught up.
-	streamed, err := tp.readyToStream(ctx, positions)
-	if err != nil {
-		return err
-	}
-	if err := tp.followerArm.MoveToJointPositions(ctx, positions,
-		map[string]interface{}{"wait": false, "streamed": streamed}); err != nil {
+	if err := tp.mirrorArm(ctx, positions); err != nil {
 		return fmt.Errorf("write follower joints: %w", err)
 	}
 
@@ -227,17 +236,51 @@ func (tp *so101Teleop) syncOnce(ctx context.Context) error {
 	return nil
 }
 
-// readyToStream reports whether this cycle may use a streamed setpoint, latching true the
-// first time the follower is within maxStreamStartGapDeg of the leader on every joint.
-//
-// It LATCHES because a servo goal write supersedes the previous one: profiling only the first
-// cycle would be overwritten 10 ms later while the arm was still far away. Costs one extra
-// follower read per cycle until it trips. See CLAUDE.md, "A streamed setpoint".
-func (tp *so101Teleop) readyToStream(ctx context.Context, leader []referenceframe.Input) (bool, error) {
-	if tp.latched() {
-		return true, nil
+// mirrorArm sends the leader's pose to the follower. Until the follower is within
+// maxStreamStartGapDeg of the leader it makes one blocking MoveToJointPositions, at the arm's
+// configured speed, so starting with the arms apart doesn't snap the follower across. After
+// that it streams: one trajectory point per cycle on a single
+// MoveThroughJointPositionsStreamed call, which every Viam arm serves without blocking on
+// arrival. A stream that ends (an arm Stop, a rejected point) is dropped, and the next cycle
+// gates again.
+func (tp *so101Teleop) mirrorArm(ctx context.Context, positions []referenceframe.Input) error {
+	if tp.stream == nil {
+		near, err := tp.withinStreamStartGap(ctx, positions)
+		if err != nil {
+			return err
+		}
+		if !near {
+			return tp.followerArm.MoveToJointPositions(ctx, positions, nil)
+		}
+		tp.openStream(ctx)
 	}
 
+	st := tp.stream
+	t := time.Duration(0) // the first point of a stream must be at time zero
+	if st.sent {
+		t = max(time.Since(st.start), st.last+time.Microsecond) // strictly increasing
+	}
+	select {
+	case st.batches <- []arm.TrajectoryPoint{{Time: t, Positions: positions}}:
+	case <-st.done:
+		tp.closeStream()
+		if st.err != nil {
+			return fmt.Errorf("follower stream ended: %w", st.err)
+		}
+		return errors.New("follower stream ended")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !st.sent {
+		st.start, st.sent = time.Now(), true
+	}
+	st.last = t
+	return nil
+}
+
+// withinStreamStartGap reports whether the follower is within maxStreamStartGapDeg of the
+// leader on every joint.
+func (tp *so101Teleop) withinStreamStartGap(ctx context.Context, leader []referenceframe.Input) (bool, error) {
 	follower, err := tp.followerArm.JointPositions(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("read follower joints: %w", err)
@@ -250,18 +293,45 @@ func (tp *so101Teleop) readyToStream(ctx context.Context, leader []referencefram
 			return false, nil
 		}
 	}
+	return true, nil
+}
 
+// openStream starts the follower's MoveThroughJointPositionsStreamed call under ctx, the loop's
+// context, so stopping the loop also ends the call.
+func (tp *so101Teleop) openStream(ctx context.Context) {
+	st := &followerStream{batches: make(chan []arm.TrajectoryPoint), done: make(chan struct{})}
+	responses := make(chan arm.Response)
+	go func() {
+		for range responses { // the mirror needs no acknowledgments
+		}
+	}()
+	go func() {
+		defer close(st.done)
+		st.err = tp.followerArm.MoveThroughJointPositionsStreamed(ctx, st.batches, responses, nil)
+		close(responses) // the caller closes responses once the call has returned
+	}()
+	tp.stream = st
 	tp.mu.Lock()
 	tp.streaming = true
 	tp.mu.Unlock()
 	tp.logger.Infof("Follower caught up (within %.1f deg); streaming setpoints", maxStreamStartGapDeg)
-	return true, nil
 }
 
-func (tp *so101Teleop) latched() bool {
+// closeStream ends the follower stream, if one is open, and waits for its call to return.
+func (tp *so101Teleop) closeStream() {
+	st := tp.stream
+	if st == nil {
+		return
+	}
+	close(st.batches)
+	<-st.done
+	tp.stream = nil
 	tp.mu.Lock()
-	defer tp.mu.Unlock()
-	return tp.streaming
+	tp.streaming = false
+	tp.mu.Unlock()
+	if st.err != nil && !errors.Is(st.err, context.Canceled) {
+		tp.logger.Warnf("Follower stream ended: %v", st.err)
+	}
 }
 
 func (tp *so101Teleop) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
@@ -355,6 +425,9 @@ func (tp *so101Teleop) setLeaderTorque(ctx context.Context, enable bool) {
 
 func (tp *so101Teleop) runLoop(ctx context.Context) {
 	defer tp.wg.Done()
+	// End the follower stream on any loop exit; by LIFO it runs before wg.Done, so stop() waits
+	// for the follower's call to return.
+	defer tp.closeStream()
 	// Restore leader torque on ANY loop exit (cancel or future self-stop), exactly once.
 	// Deferred AFTER wg.Done is registered, so by LIFO it runs BEFORE wg.Done —
 	// the restore therefore completes before stop()'s wg.Wait() returns.

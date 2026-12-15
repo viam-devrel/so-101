@@ -86,13 +86,13 @@ were measured at unlimited acceleration, which is how teleop now drives the foll
 it only if the serial bus or host cannot keep up; the mirror loop's ticker drops ticks rather
 than backing up, so a rate the bus cannot sustain degrades silently to the rate it can.
 
-`streaming` reports whether the mirror has switched to streamed setpoints, which carry no speed cap and no acceleration ramp. Because that means a large position error is closed at full servo speed, the mirror uses the arm's configured speed and acceleration until the follower is within 5° of the leader, then switches and stays switched. Starting with the arms far apart is safe, but the follower will travel to meet the leader as soon as the loop starts.
+`streaming` reports whether the mirror has an open trajectory stream to the follower. Until the follower is within 5° of the leader, each cycle makes one blocking `MoveToJointPositions` at the arm's configured speed and acceleration. Once it is, the mirror opens a single `MoveThroughJointPositionsStreamed` call and sends the leader's pose as one point per cycle, timed by the wall clock, and keeps streaming however far the leader later runs ahead. Starting with the arms far apart is safe, but the follower will travel to meet the leader as soon as the loop starts. If the follower ends the stream (a `Stop`, or a point outside its joint limits), that cycle counts as an error and the next one gates again.
 
 `cycles` is the total number of successful mirror cycles since the last start. `consecutive_errors` resets to zero on any successful cycle. When `max_consecutive_errors` is reached the loop sets `running` to `false` and records the triggering error in `last_error`. A normal `stop` leaves `last_error` empty.
 
 ## Notes
 
-- Joint targets are sent to the follower with `wait: false` (non-blocking), so the follower continuously chases the most recent leader pose without queuing up moves.
+- Joint targets reach the follower through the standard `MoveThroughJointPositionsStreamed` API, so any Viam arm can follow, including simulated ones such as `viam-labs:mujoco-sim`. On the SO-101 arm, every point after the first is speed-profiled to arrive about when the next is due (see [arm.md](arm.md)).
 - When `manage_leader_torque` is enabled (the default), torque is restored on the leader when the loop stops for any reason — including reaching the error threshold or calling `Close` on the service. If a `leader_gripper` is configured, its trigger is then released again, since restoring the arm's torque also locks servo 6. A gripper on an older module build without `set_torque` logs a warning and stays locked.
 - Gripper mirroring requires both grippers to report `PercentOpenSupported` (a gripper module with `SetPercentOpen`/`PercentOpen` and viam-server >= 1.19); otherwise the service fails to construct, naming the gripper.
 - The mirror maps between each gripper's own Grab/Open set points: `PercentOpen` is clamped to [0, 1], so with default set points the follower tops out at the open set point (95% by default). Running `calibrate_positions` on either gripper rescales the mirror.

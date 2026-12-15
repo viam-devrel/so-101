@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/gripper"
@@ -20,14 +21,20 @@ type fakeArm struct {
 	arm.Arm
 	name resource.Name
 
-	mu           sync.Mutex
-	jp           []referenceframe.Input
-	jpErr        error
-	moved        []referenceframe.Input
-	moveWait     interface{}
-	moveStreamed interface{}
-	moveErr      error
-	torqueLog    []bool
+	mu        sync.Mutex
+	jp        []referenceframe.Input
+	jpErr     error
+	moved     []referenceframe.Input
+	moveExtra map[string]interface{}
+	moveErr   error
+	torqueLog []bool
+
+	// streamed records every point the follower stream received; streamCalls counts the
+	// calls. endStream, when closed, makes an open call return streamErr.
+	streamed    []arm.TrajectoryPoint
+	streamCalls int
+	endStream   chan struct{}
+	streamErr   error
 }
 
 func (f *fakeArm) Name() resource.Name { return f.name }
@@ -48,9 +55,46 @@ func (f *fakeArm) MoveToJointPositions(ctx context.Context, positions []referenc
 		return f.moveErr
 	}
 	f.moved = positions
-	f.moveWait = extra["wait"]
-	f.moveStreamed = extra["streamed"]
+	f.moveExtra = extra
 	return nil
+}
+
+func (f *fakeArm) MoveThroughJointPositionsStreamed(
+	ctx context.Context, batches <-chan []arm.TrajectoryPoint, responses chan<- arm.Response, _ map[string]interface{},
+) error {
+	f.mu.Lock()
+	f.streamCalls++
+	end := f.endStream
+	f.mu.Unlock()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-end:
+			return f.streamErr
+		case batch, ok := <-batches:
+			if !ok {
+				return nil
+			}
+			f.mu.Lock()
+			f.streamed = append(f.streamed, batch...)
+			f.mu.Unlock()
+			responses <- arm.Response{}
+		}
+	}
+}
+
+// points returns the follower stream's points once it has received at least n (the stream
+// call records a point just after the mirror hands it over), or what it has after a second.
+func (f *fakeArm) points(n int) []arm.TrajectoryPoint {
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		pts := append([]arm.TrajectoryPoint(nil), f.streamed...)
+		f.mu.Unlock()
+		if len(pts) >= n || time.Now().After(deadline) {
+			return pts
+		}
+	}
 }
 
 func (f *fakeArm) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
@@ -140,18 +184,18 @@ func newTestTeleop(t testing.TB, la, fa *fakeArm, lg, fg *fakeGripper) *so101Tel
 }
 
 func TestTeleopSyncOnce(t *testing.T) {
-	t.Run("forwards joints non-blocking and gripper percentage", func(t *testing.T) {
+	t.Run("streams joints and forwards gripper percentage", func(t *testing.T) {
 		la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{0.1, 0.2, 0.3, 0.4, 0.5}}
 		fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{0.1, 0.2, 0.3, 0.4, 0.5}}
 		lg := &fakeGripper{name: gripper.Named("lg"), pct: 0.42}
 		fg := &fakeGripper{name: gripper.Named("fg")}
 		tp := newTestTeleop(t, la, fa, lg, fg)
+		defer tp.closeStream()
 
 		err := tp.syncOnce(context.Background())
 		test.That(t, err, test.ShouldBeNil)
-		test.That(t, fa.moved, test.ShouldResemble, la.jp)
-		test.That(t, fa.moveWait, test.ShouldEqual, false)
-		test.That(t, fa.moveStreamed, test.ShouldEqual, true)
+		test.That(t, fa.moved, test.ShouldBeNil) // no MoveToJointPositions once caught up
+		test.That(t, fa.points(1), test.ShouldResemble, []arm.TrajectoryPoint{{Time: 0, Positions: la.jp}})
 		test.That(t, fg.setPct, test.ShouldResemble, []float64{0.42})
 		test.That(t, fg.setWait, test.ShouldResemble, []any{false}) // a blocking set would stall the loop
 	})
@@ -160,9 +204,10 @@ func TestTeleopSyncOnce(t *testing.T) {
 		la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{1}}
 		fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{1}}
 		tp := newTestTeleop(t, la, fa, nil, nil)
+		defer tp.closeStream()
 		err := tp.syncOnce(context.Background())
 		test.That(t, err, test.ShouldBeNil)
-		test.That(t, fa.moved, test.ShouldResemble, la.jp)
+		test.That(t, len(fa.points(1)), test.ShouldEqual, 1)
 	})
 
 	t.Run("leader read error propagates and skips follower write", func(t *testing.T) {
@@ -281,16 +326,20 @@ func TestTeleopTickCancelledCycleIsNotAnError(t *testing.T) {
 	test.That(t, tp.consecutiveErrors, test.ShouldEqual, 0)
 }
 
-// A streamed setpoint has no speed cap and no ramp, so the mirror must not use one until
-// the follower has actually caught up -- otherwise starting teleop with the arms in
-// different poses snaps the follower across at full servo speed.
-func TestTeleopMirrorsProfiledUntilTheFollowerCatchesUp(t *testing.T) {
+// A stream point closes a large position error at whatever speed the arm allows, so the mirror
+// must not stream until the follower has caught up -- otherwise starting teleop with the arms
+// in different poses snaps the follower across. Until then it makes the standard blocking
+// MoveToJointPositions, with no extras: every Viam arm honors that contract.
+func TestTeleopMovesUntilTheFollowerCatchesUpThenStreams(t *testing.T) {
 	la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{1.0}}
 	fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{0.0}} // ~57 deg away
 	tp := newTestTeleop(t, la, fa, nil, nil)
+	defer tp.closeStream()
 
 	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil)
-	test.That(t, fa.moveStreamed, test.ShouldEqual, false)
+	test.That(t, fa.moved, test.ShouldResemble, la.jp)
+	test.That(t, fa.moveExtra, test.ShouldBeNil)
+	test.That(t, fa.streamCalls, test.ShouldEqual, 0)
 	test.That(t, tp.streaming, test.ShouldBeFalse)
 
 	// Follower arrives within the gate.
@@ -299,28 +348,74 @@ func TestTeleopMirrorsProfiledUntilTheFollowerCatchesUp(t *testing.T) {
 	fa.mu.Unlock()
 
 	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil)
-	test.That(t, fa.moveStreamed, test.ShouldEqual, true)
+	test.That(t, len(fa.points(1)), test.ShouldEqual, 1)
 	test.That(t, tp.streaming, test.ShouldBeTrue)
 }
 
-// Once latched it stays latched: a running mirror legitimately runs a lag behind the leader,
-// and dropping back to profiled moves mid-session would reintroduce the lag the streamed
-// path exists to remove.
-func TestTeleopStreamingLatches(t *testing.T) {
+// One stream for the whole session: later cycles add points to it, timed by the wall clock and
+// strictly increasing, and the leader moving far away doesn't drop back to blocking moves (a
+// running mirror legitimately trails the leader by more than the gate).
+func TestTeleopStreamsEveryCycleOnOneCall(t *testing.T) {
 	la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{0.0}}
 	fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{0.0}}
 	tp := newTestTeleop(t, la, fa, nil, nil)
+	defer tp.closeStream()
 
 	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil)
-	test.That(t, fa.moveStreamed, test.ShouldEqual, true)
-
-	// The leader lunges far away; the mirror must keep streaming.
 	la.mu.Lock()
-	la.jp = []referenceframe.Input{2.0}
+	la.jp = []referenceframe.Input{2.0} // the leader lunges far away
 	la.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil)
+	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil) // back to back: still increasing
+
+	pts := fa.points(3)
+	test.That(t, len(pts), test.ShouldEqual, 3)
+	test.That(t, pts[0].Time, test.ShouldEqual, time.Duration(0))
+	test.That(t, pts[1].Time, test.ShouldBeGreaterThanOrEqualTo, 5*time.Millisecond)
+	test.That(t, pts[2].Time, test.ShouldBeGreaterThan, pts[1].Time)
+	test.That(t, pts[2].Positions, test.ShouldResemble, []referenceframe.Input{2.0})
+	test.That(t, fa.streamCalls, test.ShouldEqual, 1)
+	test.That(t, fa.moved, test.ShouldBeNil)
+}
+
+// A stream the follower ends (an arm Stop, a rejected point) fails that cycle and is dropped;
+// the next cycle gates again and opens a new one.
+func TestTeleopReopensAStreamTheFollowerEnded(t *testing.T) {
+	la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{0.0}}
+	end := make(chan struct{})
+	fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{0.0}, endStream: end, streamErr: errors.New("stopped")}
+	tp := newTestTeleop(t, la, fa, nil, nil)
+	defer tp.closeStream()
 
 	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil)
-	test.That(t, fa.moveStreamed, test.ShouldEqual, true)
+	close(end)
+	<-tp.stream.done // the follower's call has returned
+	err := tp.syncOnce(context.Background())
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "stopped")
+	test.That(t, tp.streaming, test.ShouldBeFalse)
+
+	fa.mu.Lock()
+	fa.endStream = nil
+	fa.mu.Unlock()
+	test.That(t, tp.syncOnce(context.Background()), test.ShouldBeNil)
+	test.That(t, fa.streamCalls, test.ShouldEqual, 2)
+	test.That(t, tp.streaming, test.ShouldBeTrue)
+}
+
+// Stopping the loop ends the follower's stream call before stop() returns.
+func TestTeleopStopEndsTheFollowerStream(t *testing.T) {
+	la := &fakeArm{name: arm.Named("l"), jp: []referenceframe.Input{0.0}}
+	fa := &fakeArm{name: arm.Named("f"), jp: []referenceframe.Input{0.0}}
+	tp := newTestTeleop(t, la, fa, nil, nil)
+	tp.rateHz = 200
+
+	test.That(t, tp.start(context.Background()), test.ShouldBeNil)
+	test.That(t, len(fa.points(1)), test.ShouldBeGreaterThan, 0)
+	tp.stop()
+	test.That(t, tp.stream, test.ShouldBeNil)
+	test.That(t, tp.streaming, test.ShouldBeFalse)
 }
 
 // start() must clear the latch, or a second session inherits the first one's catch-up.
